@@ -1,0 +1,17 @@
+{
+  "signingConfigs": [
+    {
+      "name": "default",
+      "type": "HarmonyOS",
+      "material": {
+        "certpath": "C:\\Users\\刘志远\\.ohos\\config\\default_HmWork_vRKz_be0AnIGJkfUIJd0aLIjKzrooVLi5h5MeqkYSjo=.cer",
+        "keyAlias": "debugKey",
+        "keyPassword": "0000001B136EE0E193428320F798789BA153003128EFC3FCE44623F626DE37B4D56AADFD24C257E0DB046D",
+        "profile": "C:\\Users\\刘志远\\.ohos\\config\\default_HmWork_vRKz_be0AnIGJkfUIJd0aLIjKzrooVLi5h5MeqkYSjo=.p7b",
+        "signAlg": "SHA256withECDSA",
+        "storeFile": "C:\\Users\\刘志远\\.ohos\\config\\default_HmWork_vRKz_be0AnIGJkfUIJd0aLIjKzrooVLi5h5MeqkYSjo=.p12",
+        "storePassword": "0000001BE8D46D7DEE7E9E74AD3B77611145B10B9F0A5B37F0D3AD1EA7B9C800F8992B5271FD9669ACEBCD"
+      }
+    }
+  ]
+}

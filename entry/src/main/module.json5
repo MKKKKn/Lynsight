@@ -10,6 +10,17 @@
     "deliveryWithInstall": true,
     "installationFree": false,
     "pages": "$profile:main_pages",
+    "requestPermissions": [{
+      "name": "ohos.permission.INTERNET"
+    }, {
+      "name": "ohos.permission.CUSTOM_SCREEN_CAPTURE",
+      "reason": "$string:capture_reason",
+      "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" }
+    }, {
+      "name": "ohos.permission.USE_FLOAT_BALL",
+      "reason": "$string:ball_reason",
+      "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" }
+    }],
     "abilities": [
       {
         "name": "EntryAbility",
@@ -29,3 +40,4 @@
     ]
   }
 }
+

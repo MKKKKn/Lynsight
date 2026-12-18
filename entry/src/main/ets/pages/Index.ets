@@ -1,10 +1,11 @@
+import { QuickActions } from '../QuickActions'
 import { chooseScreen, Scan, Region } from '../Scan'
 import { preferences } from '@kit.ArkData'
 
 const green = '#136655'
 const ink = '#183D38'
-const messages: string[] = ['快递到了，取件码 8-3-6281。', '下周一上午 8 点在教学楼 302 开班会，请准时参加。', '记得带上实验报告。', '有人看到我的蓝色水杯了吗？']
-const names: string[] = ['林同学', '辅导员', '辅导员', '陈同学']
+const messages: string[] = ['最近总被琐事绊着，心情有点沉闷。明天我们去西丽湖边玩玩啊，慢慢沿着湖边散步。', '快递到了，取件码 8-3-6281。', '下周一上午 8 点在教学楼 302 开班会，请准时参加。', '记得带上实验报告。', '两天后一起打篮球吧','明天下午去图书馆复习','有空记得还书']
+const names: string[] = ['同学', '林同学', '辅导员', '辅导员', '陈同学','李同学','王同学']
 
 @Entry
 @Component
@@ -135,6 +136,7 @@ struct Index {
           Text('已选 ' + this.picked.length + ' 处 · 可编辑').fontWeight(FontWeight.Bold).fontColor(ink)
           TextArea({ text: this.draft }).backgroundColor(Color.White).onChange((v: string) => { this.draft = v })
           if (this.draft.trim().length > 0) {
+            QuickActions({ source: this.draft })
             Text(this.suggestion()).fontColor(green).fontSize(15)
             Button(this.saved.includes(this.suggestion()) ? '已保存' : '确认保存到本机')
               .width('100%').backgroundColor(green).enabled(!this.saved.includes(this.suggestion()))

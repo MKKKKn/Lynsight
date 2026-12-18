@@ -2,6 +2,21 @@ import { photoAccessHelper } from '@kit.MediaLibraryKit'
 import { image } from '@kit.ImageKit'
 import { fileIo } from '@kit.CoreFileKit'
 import { textRecognition } from '@kit.CoreVisionKit'
+import { BusinessError } from '@kit.BasicServicesKit'
+
+// PixelMap 由调用方持有，识别结束后仍可用于预览。
+let readers = 0
+export async function recognize(pixels: image.PixelMap): Promise<textRecognition.TextRecognitionResult> {
+  readers++
+  try {
+    return await textRecognition.recognizeText({ pixelMap: pixels })
+  } finally {
+    readers--
+    if (readers === 0) {
+      await textRecognition.release().catch((e: BusinessError) => console.warn('OCR release ' + e.code))
+    }
+  }
+}
 
 export class Region {
   value: string
@@ -43,7 +58,7 @@ export async function chooseScreen(): Promise<Scan | undefined> {
     const info = await pixels.getImageInfo()
     const w = info.size.width
     const h = info.size.height
-    const data = await textRecognition.recognizeText({ pixelMap: pixels })
+    const data = await recognize(pixels)
     const regions: Region[] = []
     for (const block of data.blocks) {
       let left = w, top = h, right = 0, bottom = 0
