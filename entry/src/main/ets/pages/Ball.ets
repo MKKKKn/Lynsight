@@ -1,3 +1,4 @@
+import { ExpandableNote } from '../ExpandableNote'
 import { OcrPreview } from '../OcrPreview'
 import { currentPlan, applyReply } from '../CardCommand'
 import { Turn } from '../Conversation'
@@ -14,8 +15,8 @@ import { QuickActions } from '../QuickActions'
 import { floatView, floatingBall, screenshot } from '@kit.ArkUI'
 import { image } from '@kit.ImageKit'
 import { pasteboard } from '@kit.BasicServicesKit'
-import { CaptureCommand, recognize, Region } from '../Scan'
-import { http } from '@kit.NetworkKit'
+import { CaptureCommand, recognize, Region, desktopText, releaseInput, checkOcr, describeOcrError } from '../Scan'
+import { OcrHealth } from '../OcrPolicy'
 import { deviceInfo } from '@kit.BasicServicesKit'
 import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit'
 import { BusinessError } from '@kit.BasicServicesKit'
@@ -129,6 +130,7 @@ struct Ball {
         prepareCalendar: () => this.restoreForeground(view)
       }
       storage.setOrCreate('floatCapture', command)
+      storage.setOrCreate('scanId',this.previewId)
       storage.setOrCreate('floatSelection', this.selection())
       storage.setOrCreate('floatAnalysis', this.captureAnalysis ?? null)
       await view.setUIContext('pages/FloatResult', storage)
@@ -257,6 +259,7 @@ struct Ball {
   }
 
   private refresh(): void {
+    this.computerFirst = this.optionEnabled(preferComputer)
     this.autoAI = this.optionEnabled(autoAnalyze)
     configured().then((ok:boolean) => { this.hasKey = ok }).catch(() => { this.hasKey = false })
     try {
@@ -317,23 +320,32 @@ struct Ball {
     this.showActions = false
     this.picked = []
     this.listMode = false
-    if (old !== this.readingMap) old?.release().catch((e: BusinessError) => console.error(e.message))
+    if (old && old !== this.readingMap) releaseInput(old)
   }
 
-  private async desktopText(shot: image.PixelMap): Promise<Region[]> {
-    const packer = image.createImagePacker()
-    const client = http.createHttp()
+  @State nativeHealth: OcrHealth = new OcrHealth()
+  @State pcHealth: OcrHealth = new OcrHealth()
+  @State testingOcr: boolean = false
+  @State computerFirst: boolean = false
+  @State testedAt: string = ''
+  private testVersion: number = 0
+
+  private async testOcr(): Promise<void> {
+    if (this.testingOcr || this.reading || this.taking) return
+    this.refresh()
+    const version = ++this.testVersion
+    this.testingOcr = true
+    this.nativeHealth = new OcrHealth('检测中…')
+    this.pcHealth = new OcrHealth('检测中…')
     try {
-      const bytes = await packer.packToData(shot, { format: 'image/jpeg', quality: 95 })
-      const response = await client.request('http://127.0.0.1:18762/ocr', {
-        method: http.RequestMethod.POST, extraData: bytes, connectTimeout: 3000, readTimeout: 12000,
-        header: { 'Content-Type': 'image/jpeg' }, expectDataType: http.HttpDataType.STRING
-      })
-      if (response.responseCode !== 200) throw new Error('OCR failed')
-      return JSON.parse(response.result as string) as Region[]
+      const results = await Promise.all([checkOcr(false),checkOcr(true)])
+      if (version !== this.testVersion) return
+      this.nativeHealth = results[0]
+      this.pcHealth = results[1]
+      const now = new Date()
+      this.testedAt = String(now.getHours()).padStart(2,'0') + ':' + String(now.getMinutes()).padStart(2,'0')
     } finally {
-      client.destroy()
-      await packer.release()
+      if (version === this.testVersion) this.testingOcr = false
     }
   }
 
@@ -349,7 +361,7 @@ struct Ball {
       const size = (await shot.getImageInfo()).size
       let rows: Region[] = []
       if (desktop) {
-        rows = await this.desktopText(shot)
+        rows = await desktopText(shot)
       } else {
         const data = await recognize(shot)
         for (const block of data.blocks) {
@@ -374,18 +386,23 @@ struct Ball {
         .sort((a: Region, b: Region) => a.y - b.y || a.x - b.x)
       this.regroup()
       this.result = this.lines.map((row: Region) => row.value).join('\n')
+      if (this.result) {
+        if (desktop) this.pcHealth = new OcrHealth('可用')
+        else this.nativeHealth = new OcrHealth('可用')
+      }
       this.status = this.result ? '已识别 ' + this.result.length + ' 字符' : '未发现文字'
-      this.message = this.result ? (this.partial ? '选区 · ' : '全屏 · ') + (desktop ? '电脑 OCR · ' : '鸿蒙 OCR · ') + this.status : '未发现文字，请换一个文字清晰的页面。'
+      this.message = this.result ? (this.partial ? '选区 · ' : '全屏 · ') + (desktop ? '电脑 OCR · ' : '鸿蒙 OCR · ') + this.status : (desktop ? '电脑 OCR' : '鸿蒙 OCR') + ' 未发现文字，请放大文字或重新框选。'
     } catch (e) {
       if (shot !== this.preview) return
-      const err = e as BusinessError
-      this.status = '识别失败'
-      this.message = desktop ? '电脑识别失败，请检查 LocalOcr 服务和调试连接。' :
-        '系统 OCR 失败（' + err.code + '）。部分模拟器不支持此引擎。'
+      const issue = describeOcrError(desktop,e as Error)
+      this.status = issue.status
+      this.message = (desktop ? '电脑 OCR · ' : '鸿蒙 OCR · ') + issue.status + '。' + issue.help
+      if (desktop) this.pcHealth = issue
+      else this.nativeHealth = issue
     } finally {
       this.reading = false
       this.readingMap = undefined
-      if (shot !== this.preview) shot.release().catch((e: BusinessError) => console.warn(e.message))
+      if (shot !== this.preview) releaseInput(shot)
     }
   }
 
@@ -426,7 +443,7 @@ struct Ball {
   actionsSheet() {
     Scroll() {
       Column({ space: 16 }) {
-        QuickActions({ source: this.selection(), captureAnalysis: this.captureAnalysis })
+        QuickActions({ source: this.selection(), recordTime:this.previewId, captureAnalysis: this.captureAnalysis })
         Text(this.selection()).fontColor('#606269').fontSize(15)
       }.width('100%').padding(22)
     }.backgroundColor('#F3F4F6')
@@ -471,7 +488,7 @@ struct Ball {
       }.width('100%').aspectRatio(this.ratio)
     }
     if (this.picked.length) {
-      QuickActions({ source: this.selection(), captureAnalysis: this.captureAnalysis })
+      QuickActions({ source: this.selection(), recordTime:this.previewId, captureAnalysis: this.captureAnalysis })
       Text(this.selection()).width('100%').fontSize(16).fontColor(ink).padding(12)
         .backgroundColor('#E7E8EC').borderRadius(12).copyOption(CopyOptions.LocalDevice)
     } else {
@@ -536,9 +553,15 @@ struct Ball {
           if (this.nativeNote) { Text(this.nativeNote).fontColor('#606269') }
           Text(this.message).fontSize(14).fontColor(graphite)
           if (!this.reading && !this.taking && !this.result) {
-            Text('可通过 HDC 使用本机 Windows 离线识别。在设置中可以开启电脑 OCR 优先。')
+            Text('电脑识别会通过 HDC 将本次图片交给连接的 Windows 电脑处理。')
               .fontSize(15).lineHeight(23).fontColor(ink)
             Button('用电脑识别本张').fontColor(graphite).backgroundColor(pale).onClick(() => { this.retry(true) })
+            Button('查看 OCR 环境').fontColor(ink).backgroundColor(pale).onClick(() => {
+              this.returnBack = false
+              this.popup = false
+              this.tab = 1
+              this.refresh()
+            })
             Button('重试鸿蒙识别').fontColor(graphite).backgroundColor(pale).onClick(() => { this.retry(false) })
           }
           if (this.result && !this.reading) {
@@ -552,6 +575,7 @@ struct Ball {
   }
 
   private async retry(desktop: boolean): Promise<void> {
+    if (this.reading || this.taking || this.testingOcr || !this.preview) return
     const token = this.session
     await this.readScreen(desktop)
     if (token !== this.session || !this.preview) return
@@ -620,7 +644,8 @@ struct Ball {
         const computerMessage = this.message
         await this.readScreen()
         if (token !== this.session || !this.preview) return
-        if (!this.result) this.message = computerMessage + ' ' + this.message
+        if (!this.result) this.message = computerMessage + '\n' + this.message
+        else this.message = '已切换至鸿蒙 OCR · ' + this.message
       }
       if (this.result) this.prepareResult()
       if (!(await this.presentView())) this.popup = true
@@ -634,6 +659,10 @@ struct Ball {
   }
 
   private async capture(c: floatingBall.FloatingBallController): Promise<void> {
+    if (this.testingOcr) {
+      this.getUIContext().getPromptAction().showToast({message:'正在检测 OCR，请稍后再试'})
+      return
+    }
     if (this.view || this.original || this.taking || this.reading || this.pending || !this.active) return
     const token = this.session
     this.taking = true
@@ -742,6 +771,7 @@ struct Ball {
   }
 
   aboutToDisappear(): void {
+    this.testVersion++
     const view = this.view
     this.view = undefined
     view?.stop().catch(() => {})
@@ -761,11 +791,11 @@ struct Ball {
   }
 
   @Builder
-  line(key: string, value: string) {
+  line(key: string, value: () => string) {
     Row() {
       Text(key).fontColor('#606269').fontSize(15)
       Blank()
-      Text(value).fontColor(ink).fontWeight(FontWeight.Medium)
+      Text(value()).fontColor(ink).fontWeight(FontWeight.Medium)
     }.width('100%').padding({ top: 12, bottom: 12 })
   }
 
@@ -780,37 +810,53 @@ struct Ball {
           Text('正在识别…').fontColor(ink)
         }.justifyContent(FlexAlign.Center).width('100%').height('100%').backgroundColor('#F3F4F6')
       } else {
+        Row()
+          .width('100%').height('100%')
+          .linearGradient({angle:154,colors:[['#E1E3E8',0],['#F7F8FA',0.36],['#EDEEF1',0.76],['#DEE0E5',1]]})
+          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
         this.home()
       }
     }.width('100%').height('100%')
   }
 
   @Builder
-  @Builder
   home() {
-    Stack({alignContent:Alignment.Bottom}) {
-      Column() {
-        if (this.tab === 0) {
-          if (this.recent.time) {
-            this.dashboard()
-          } else {
-            this.historyPage()
-          }
-        } else if (this.tab === 1) {
-          this.controls()
-        } else {
-          this.profile()
-        }
-      }.width('100%').height('100%').padding({bottom:96})
-      Row({space:5}) {
-        this.nav(0,'首页',$r('app.media.ui_house'),$r('app.media.ui_house_active'))
-        this.nav(1,'闪控组件',$r('app.media.ui_lens'),$r('app.media.ui_lens_active'))
-        this.nav(2,'我的',$r('app.media.ui_user'),$r('app.media.ui_user_active'))
-      }.width('91%').constraintSize({maxWidth:500}).padding(6).borderRadius(36)
-        .backgroundColor('#CCFFFFFF').backdropBlur(28).border({width:1,color:Color.White})
-        .shadow({radius:24,color:'#1F171A22',offsetY:6}).margin({bottom:22})
+    Column() {
+      Stack() {
+        ForEach([this.tab], (tab: number) => {
+          Column() {
+            if (tab === 0) {
+              if (this.recent.time) {
+                this.dashboard()
+              } else {
+                this.historyPage()
+              }
+            } else if (tab === 1) {
+              this.controls()
+            } else {
+              this.profile()
+            }
+          }.width('100%').height('100%')
+            .transition(TransitionEffect.asymmetric(
+              TransitionEffect.opacity(0.88).animation({ duration: 140, curve: Curve.EaseOut }),
+              TransitionEffect.opacity(1)))
+        }, (tab: number) => String(tab))
+      }.width('100%').layoutWeight(1)
+      Stack({ alignContent: Alignment.Start }) {
+        Row()
+          .width('33.3333%').height(46).borderRadius(23).backgroundColor(ink)
+          .translate({ x: (this.tab * 100) + '%' })
+          .animation({ duration: 160, curve: Curve.EaseOut })
+          .hitTestBehavior(HitTestMode.None)
+        Row() {
+          this.nav(0,'首页',$r('app.media.ui_house'),$r('app.media.ui_house_active'))
+          this.nav(1,'闪控组件',$r('app.media.ui_lens'),$r('app.media.ui_lens_active'))
+          this.nav(2,'我的',$r('app.media.ui_user'),$r('app.media.ui_user_active'))
+        }.width('100%')
+      }.width('92%').constraintSize({ maxWidth: 500 }).padding(4).borderRadius(27)
+        .backgroundColor('#B8FFFFFF').backdropBlur(24).border({ width: 1, color: '#F0FFFFFF' })
+        .margin({ top: 4, bottom: 8 })
     }.width('100%').height('100%')
-      .linearGradient({angle:154,colors:[['#E1E3E8',0],['#F7F8FA',0.36],['#EDEEF1',0.76],['#DEE0E5',1]]})
       .bindSheet($$this.popup, this.resultPopup(), {height: SheetSize.LARGE, showClose: false, onDisappear: () => { if (!this.popup) this.closePopup() } })
   }
 
@@ -823,8 +869,9 @@ struct Ball {
         Image(icon).width(21).height(21)
       }
       Text(label).fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.tab === i ? Color.White : '#575960')
-    }.height(52).layoutWeight(1).justifyContent(FlexAlign.Center).borderRadius(27)
-      .backgroundColor(this.tab === i ? ink : Color.Transparent)
+    }.height(46).layoutWeight(1).justifyContent(FlexAlign.Center).borderRadius(23)
+      .accessibilitySelected(this.tab === i)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
       .onClick(() => { if (i === 0 && this.tab === 0) this.leaveRecord()
         this.tab = i
         this.refresh() })
@@ -922,7 +969,7 @@ struct Ball {
     try {
       const plan = currentPlan(scan.text,scan.time,scan.plan)
       const snapshot = JSON.stringify(scan.plan)
-      const cards = JSON.stringify({cards:plan.drafts,items:plan.items})
+      const cards = JSON.stringify({cards:plan.drafts,items:plan.items,lastEditedIndex:plan.focusIndex})
       const reply = await askRecent(scan.text,scan.time,scan.plan?.summary ?? '',this.turns,question,cards)
       if (epoch !== this.chatEpoch || scan.time !== this.recent.time) return
       if (JSON.stringify(this.recent.plan) !== snapshot) throw new Error('unclear')
@@ -934,7 +981,7 @@ struct Ball {
           answer += '\n当前不在首页，未执行快捷操作。'
         } else if (result.calendar) {
           try {
-            answer += '\n' + await addToCalendar(this.context(),result.calendar.draft,result.calendar.actions)
+            answer += '\n' + await addToCalendar(this.context(),result.calendar.draft,result.calendar.actions,this.getUIContext(),scan.time,true)
           } catch {
             answer += '\n无法打开系统日历，请从卡片重试。'
           }
@@ -966,6 +1013,19 @@ struct Ball {
     } catch {
       this.getUIContext().getPromptAction().showToast({message:'请长按回答复制'})
     }
+  }
+
+  private undoEdit(): void {
+    if (this.waiting || !this.recent.plan?.previousDrafts) return
+    const plan = currentPlan(this.recent.text,this.recent.time,this.recent.plan)
+    if (!plan.previousDrafts) return
+    plan.drafts = plan.previousDrafts
+    plan.previousDrafts = undefined
+    plan.focusIndex = -1
+    this.turns = this.turns.concat([new Turn('撤销上次卡片修改','卡片已还原。系统日历中的日程未变。')])
+    updateRecord(this.context(),this.recent.time,plan,this.turns)
+    this.folded = false
+    this.feed.scrollTo({xOffset:0,yOffset:0})
   }
 
   @Builder
@@ -1014,11 +1074,14 @@ struct Ball {
   @Builder
   historyPage() {
     Column({space:16}) {
-      this.heading('灵识')
-      Row({space:10}) {
-        this.shortcut($r('app.media.ui_photo'),'图片识别',0)
-        this.shortcut($r('app.media.ui_lens'),this.active ? '管理闪控球' : '开启闪控球',1)
-      }.width('100%')
+      Column({ space: 14 }) {
+        this.heading('灵识')
+        Row({space:10}) {
+          this.shortcut($r('app.media.ui_photo'),'图片识别',0)
+          this.shortcut($r('app.media.ui_lens'),this.active ? '管理闪控球' : '开启闪控球',1)
+        }.width('100%')
+      }.width('100%').padding(14).borderRadius(24)
+        .backgroundColor('#99FFFFFF').backdropBlur(20).border({ width: 1, color: '#E6FFFFFF' })
       Row() {
         Text('识别记录').fontWeight(FontWeight.Bold).fontSize(19).fontColor(ink)
         Blank()
@@ -1050,7 +1113,7 @@ struct Ball {
                     .onClick(() => this.removeRecord(row.time))
                 }.width('100%')
               }.padding({top:18,bottom:12,left:18,right:18}).width('100%').borderRadius(22)
-                .backgroundColor('#DDFFFFFF').border({width:1,color:Color.White})
+                .backgroundColor('#B8FFFFFF').backdropBlur(18).border({width:1,color:Color.White})
                 .onClick(() => this.openRecord(row))
             },(row: Recent) => String(row.time) + recordTitle(row) + (row.plan?.summary ?? '') + (row.turns?.length ?? 0))
           } else {
@@ -1061,7 +1124,7 @@ struct Ball {
                 .fontSize(14).lineHeight(22).textAlign(TextAlign.Center).fontColor('#606269')
               Button('体验识别示例').fontSize(15).height(44).padding({left:23,right:23}).backgroundColor(ink)
                 .margin({top:8}).onClick(() => this.pictures())
-            }.width('100%').padding({top:30,bottom:32}).backgroundColor('#9FFFFFFF')
+            }.width('100%').padding({top:30,bottom:32}).backgroundColor('#B8FFFFFF').backdropBlur(18)
               .borderRadius(26).border({width:1,color:Color.White})
           }
           if (this.preview && !this.result) {
@@ -1146,7 +1209,14 @@ struct Ball {
             if (this.editing && this.preview && this.result === this.recent.text) {
               this.selectionPanel()
             } else {
-              this.section('智能事项')
+              Row() {
+                Text('智能事项').fontSize(18).fontWeight(FontWeight.Bold).fontColor(ink)
+                Blank()
+                if (this.recent.plan?.previousDrafts) {
+                  Button('撤销上次修改').fontSize(13).fontColor(ink).backgroundColor(pale).enabled(!this.waiting)
+                    .onClick(() => this.undoEdit())
+                }
+              }.width('100%')
               QuickActions({source:this.recent.text,recordTime:this.recent.time,remember:true,captureAnalysis:this.recent.time === this.previewId ? this.captureAnalysis : undefined})
             }
           }
@@ -1161,6 +1231,7 @@ struct Ball {
       Image(icon).width(18).height(18)
       Text(label).fontColor(ink).fontSize(14)
     }.height(43).layoutWeight(1).justifyContent(FlexAlign.Center).backgroundColor('#CBFFFFFF').borderRadius(22)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
       .onClick(() => {
         if (i === 0) this.pictures(true)
         else {
@@ -1183,6 +1254,42 @@ struct Ball {
       }}})
   }
   @Builder
+  ocrPanel() {
+    Column({space:10}) {
+      Row() {
+        Text('OCR 环境检测').fontSize(17).fontWeight(FontWeight.Bold).fontColor(ink)
+        Blank()
+        Button(this.testingOcr ? '检测中…' : this.testedAt ? '重新检测' : '开始检测')
+          .height(36).fontSize(14).backgroundColor(ink).enabled(!this.testingOcr && !this.reading && !this.taking)
+          .onClick(() => { this.testOcr() })
+      }.width('100%')
+      Text('当前优先使用' + (this.computerFirst ? '电脑 OCR' : '鸿蒙 OCR') +
+        (this.testedAt && !this.testingOcr ? '  ·  上次检测 ' + this.testedAt : ''))
+        .fontColor('#606269').fontSize(13)
+      Column() {
+        this.line('鸿蒙 OCR', () => this.nativeHealth.status)
+        Divider().color('#ECEDEF')
+        this.line('电脑 OCR · HDC', () => this.pcHealth.status)
+        Divider().color('#ECEDEF')
+        this.line('AI 密钥', () => this.hasKey ? '已配置' : '未配置')
+      }.width('100%')
+      if (this.nativeHealth.help) {
+        Text('鸿蒙端 · ' + this.nativeHealth.help).fontSize(13).lineHeight(20).fontColor('#494B52')
+      }
+      if (this.pcHealth.help) {
+        Text('电脑端 · ' + this.pcHealth.help).fontSize(13).lineHeight(20).fontColor('#494B52')
+      }
+      if (!this.testingOcr && this.testedAt && this.nativeHealth.status !== '可用' && this.pcHealth.status !== '可用') {
+        Button('使用内置示例').height(34).fontSize(14).backgroundColor(pale).fontColor(ink).onClick(() => this.pictures())
+      }
+      Text('只用内置测试图检测两端，不读取个人截图，不调用 AI。密钥状态仅表示是否保存。')
+        .fontSize(12).fontColor('#606269').lineHeight(18)
+      Button('调整识别偏好').height(34).fontSize(14).backgroundColor(pale).fontColor(ink)
+        .onClick(() => this.openSettings())
+    }.alignItems(HorizontalAlign.Start).width('100%').padding(16).borderRadius(20).backgroundColor(Color.White)
+  }
+
+  @Builder
   controls() {
     Scroll() {
       Column({space:14}) {
@@ -1198,10 +1305,11 @@ struct Ball {
           Text(this.active ? '点球后拖动框选要识别的区域' : '在其他应用中随时截取屏幕文字').fontSize(13).fontColor('#45474D')
           Button(this.active ? '关闭闪控球' : '开启闪控球').backgroundColor(ink).width('82%').height(45).fontSize(16)
             .enabled(!this.pending && !this.taking && !this.reading && (this.active || this.supported))
-            .margin({top:6}).onClick(() => { this.toggle() })
+            .margin({top:6}).clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 }).onClick(() => { this.toggle() })
         }.padding({top:13,bottom:22}).width('100%').borderRadius(26).border({width:1,color:Color.White})
           .linearGradient({angle:127,colors:[['#C3C6CC',0],['#FDFDFE',0.27],['#D8DAE0',0.49],['#EEEFF2',0.75],['#BFC2C8',1]]})
         if (this.note) { Text(this.note).fontColor(ink).fontSize(14) }
+        this.ocrPanel()
         this.section('组件偏好')
         Column({space:8}) {
           Row() {
@@ -1215,8 +1323,10 @@ struct Ball {
         this.section('基础授权')
         this.permissionsPanel()
         this.section('使用提示')
-        Text('点球后拖动框选，松手即可识别。受保护的页面可能无法截图。\n\n选择「收起留球」以便下次使用。点击右上角 × 并确认会结束服务。系统清理后台后，请重新开启闪控球。')
-          .fontSize(14).fontColor('#51535A').lineHeight(23).width('100%')
+        ExpandableNote({
+          preview: '点球后拖动框选，松手即可识别。受保护的页面可能无法截图。',
+          detail: '点球后拖动框选，松手即可识别。受保护的页面可能无法截图。选择「收起留球」可继续使用。点击右上角 × 并确认会结束服务。系统清理后台后，请重新开启闪控球。'
+        })
       }.width('100%').padding({top:30,left:20,right:20,bottom:14})
     }.height('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
@@ -1232,7 +1342,7 @@ struct Ball {
   @Builder
   permissionsPanel() {
     Column() {
-      this.line('闪控球',this.supported ? (this.granted ? '已授权' : '未授权') : '设备不支持')
+      this.line('闪控球', () => this.supported ? (this.granted ? '已授权' : '未授权') : '设备不支持')
       Divider().color('#ECEDEF')
       Row() {
         Text('屏幕截图').fontSize(15).fontColor(ink).layoutWeight(1)

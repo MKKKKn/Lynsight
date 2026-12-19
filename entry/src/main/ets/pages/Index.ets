@@ -5,7 +5,7 @@ import { preferences } from '@kit.ArkData'
 
 const graphite = '#191A1D'
 const ink = '#191A1D'
-const messages: string[] = ['最近总被琐事绊着，心情有点沉闷。明天我们去西丽湖边玩玩啊，慢慢沿着湖边散步。', '快递到了，取件码 8-3-6281。', '下周一上午 8 点在教学楼 302 开班会，请准时参加。', '记得带上实验报告。', '两天后一起打篮球吧','明天下午去图书馆复习','有空记得还书']
+const messages: string[] = ['最近总被琐事绊着，心情有点沉闷。明天我们去西丽湖边玩玩啊，慢慢沿着湖边散步。', '快递到了，取件码 8-3-6281。', '下周一上午 8 点到 9 点半在教学楼 302 开班会，请准时参加。', '记得带上实验报告。', '两天后一起打篮球吧','明天下午去图书馆复习','有空记得还书']
 const names: string[] = ['同学', '林同学', '辅导员', '辅导员', '陈同学','李同学','王同学']
 
 @Entry
@@ -64,8 +64,9 @@ struct Index {
         this.photoId = writeRecent(this.getUIContext().getHostContext()!,s.regions.map((r: Region) => r.value).join('\n'))
       }
       else if (s) this.notice = '未找到文字，请换一张清晰截图'
-    } catch {
-      this.notice = '选图或识别失败。若设备不支持 OCR，可使用示例体验。'
+    } catch (e) {
+      const detail = (e as Error).message || ''
+      this.notice = detail.startsWith('鸿蒙 OCR') ? detail + ' 可到「闪控组件」检测环境。' : '无法读取图片，请重新选择清晰的截图。'
     } finally {
       this.busy = false
     }

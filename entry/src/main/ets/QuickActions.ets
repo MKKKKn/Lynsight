@@ -5,7 +5,7 @@ import { ScheduleCard } from './ScheduleCard'
 import { call } from '@kit.TelephonyKit'
 import { pasteboard } from '@kit.BasicServicesKit'
 import { common } from '@kit.AbilityKit'
-import { suggestions, Suggestion, Draft, CardList, TaskCard, groupCards, schedules, localDraft } from './Rules'
+import { suggestions, Suggestion, Draft, CardList, TaskCard, groupCards, schedules } from './Rules'
 
 @Component
 export struct QuickActions {
@@ -47,9 +47,7 @@ export struct QuickActions {
     if (this.plan.drafts.length) return this.plan.drafts
     const at = this.recordTime ? new Date(this.recordTime) : new Date()
     const local = schedules(this.source,at)
-    if (local.length) return local
-    if (/取消|改到|推迟|改为|调整至/.test(this.source) || suggestions(this.source).length) return []
-    return [localDraft(this.source,at)]
+    return local
   }
 
   private items(): Suggestion[] {
@@ -103,13 +101,20 @@ export struct QuickActions {
     const token = ++this.version
     this.running = true
     this.feedback = '正在分析选区并核对本地时间…'
-    this.plan = new Plan()
     try {
       const text = this.source
       const ctx = this.getUIContext().getHostContext()!
       const save = this.remember || this.inFloat
       const id = this.recordTime || (save ? readRecent(ctx).time : 0)
+      const snapshot = id ? JSON.stringify(readRecent(ctx,id).plan) : ''
       const answer = await (request ?? analyze(text,id))
+      if (!request && id && snapshot !== JSON.stringify(readRecent(ctx,id).plan)) {
+        if (this.version === token) {
+          this.plan = readRecent(ctx,id).plan ?? new Plan()
+          this.feedback = '卡片已变更，保留当前修改。'
+        }
+        return
+      }
       if (save && !request && id && readRecent(ctx,id).text === text) updateRecord(ctx,id,answer)
       if (this.version !== token) return
       this.plan = answer
@@ -171,8 +176,8 @@ export struct QuickActions {
       if (this.analysisFirst || this.inFloat) {
         this.analysisPanel()
       }
-      ForEach(this.cards().tasks, (task: TaskCard) => {
-        ScheduleCard({ initial: task.draft, inFloat: this.inFloat, actions: task.actions,
+      ForEach(this.cards().tasks, (task: TaskCard, i: number) => {
+        ScheduleCard({ initial: task.draft, ordinal: i+1, recordTime:this.recordTime, inFloat: this.inFloat, actions: task.actions,
           runAction: (item: Suggestion, copy: boolean) => { this.run(item,copy) } })
       }, (task: TaskCard,i: number) => JSON.stringify(task) + i)
       ForEach(this.cards().separate, (item: Suggestion) => {

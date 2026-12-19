@@ -79,6 +79,8 @@ export async function testKey(input: string): Promise<void> {
 
 export function reason(e: Error): string {
   switch (e.message) {
+    case 'target': return '无法唯一确定事项。请在指令中指定第几条，或写出完整的事项名称。'
+    case 'dateMismatch': return '识别出的日期与指令不一致，请写明具体日期后重试。'
     case 'unclear': return '没有执行操作。请说明要修改的事项、具体时间和需要执行的动作。'
     case 'long': return '识别内容超过 12000 字或问题超过 1000 字，请缩小选区或精简提问。'
     case 'noAnswer': return '未收到文字回复，请重试。'

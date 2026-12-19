@@ -28,7 +28,7 @@ export async function followUp(source: string, captured: number, summary: string
   messages.push({role:'user',content:question})
   if (cards) {
     messages[0].content = (messages[0].content || '') +
-      '。仅输出JSON对象，格式为 {"action":"answer","answer":"答复","index":0}。普通问答、假设、否定、多个目标或目标不唯一时用answer，必要时列出候选询问用户，禁止声称已经执行。只根据本轮用户明确要求操作，结合对话定位刚才的卡片。cards是当前状态，优先于原文和摘要，所有下标从0开始。修改一张卡片用edit，明确要求新建系统日历日程用calendar（可同时修改），index取cards下标。仅附带本轮明确改动的字段date为YYYY-MM-DD，time为24小时HH:mm，allDay为true表示改为全天，title和place必须逐字摘自本轮用户输入。不要重复未改的字段。只调整时间保留原日期，如改到下午三点然后添加到系统日历，返回{"action":"calendar","index":0,"time":"15:00","answer":""}。复制某个已有取件码、手机、邮箱或网址用copy，index取items下标。不能修改已保存到系统的事件。'
+      '。仅输出JSON对象，格式为 {"action":"answer","answer":"答复","index":0}。若用户用逗号分开明确的多条修改且每条都有序号，例如第一条改到上午九点，第二条改到下午两点，返回{"action":"batch","answer":"","edits":[{"action":"edit","index":0,"time":"09:00"},{"action":"edit","index":1,"time":"14:00"}]}。批量只修改卡片，不能批量执行系统操作。普通问答、假设、完全否定或目标不唯一时用answer，必要时列出候选询问用户，禁止声称已经执行。只根据本轮用户明确要求操作，结合对话定位刚才的卡片。cards是当前状态，优先于原文和摘要，所有下标从0开始。“改时间但不要加日历”仅用edit，不要遗漏肯定部分。若用户指定起止时间，time和endTime都用24小时HH:mm。仅修改一张卡片用edit，明确要求新建系统日历日程用calendar（可同时修改），index取cards下标。仅附带本轮明确改动的字段date为YYYY-MM-DD，time为24小时HH:mm，allDay为true表示改为全天，title和place必须逐字摘自本轮用户输入。不要重复未改的字段。只调整时间保留原日期，如改到下午三点然后添加到系统日历，返回{"action":"calendar","index":0,"time":"15:00","answer":""}。复制某个已有取件码、手机、邮箱或网址用copy，index取items下标。不能修改已保存到系统的事件。'
     messages[1].content += '\n' + cards
   }
   const format: ChatFormat = {type:'json_object'}

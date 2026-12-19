@@ -4,7 +4,14 @@ import { Plan } from './Agent'
 import { Turn } from './Conversation'
 import { Draft, localDraft, isPickup, pickupCodes } from './Rules'
 
+export class CalendarReceipt {
+  key: string = ''
+  origin: string = ''
+  eventId: number = 0
+}
+
 export class Recent {
+  receipts: CalendarReceipt[] = []
   text: string = ''
   time: number = 0
   plan?: Plan
@@ -80,6 +87,7 @@ export function updateRecord(ctx: common.Context, id: number, plan?: Plan, turns
   const updated = new Recent()
   updated.time = id
   updated.text = rows[index].text
+  updated.receipts = rows[index].receipts ?? []
   updated.plan = plan ?? rows[index].plan
   updated.turns = (turns ?? rows[index].turns ?? []).slice(-6)
   next[index] = updated
@@ -88,4 +96,42 @@ export function updateRecord(ctx: common.Context, id: number, plan?: Plan, turns
 
 export function deleteRecord(ctx: common.Context, id: number): void {
   commit(ctx,id ? current(ctx).filter((r: Recent) => r.time !== id) : [])
+}
+
+export function calendarKey(d: Draft): string {
+  return JSON.stringify([d.title.trim(), d.date, d.clock, String(d.clock ? d.duration || 60 : 0),
+    d.place.trim(), d.codes.join(',')])
+}
+
+export function originKey(d: Draft): string {
+  return JSON.stringify([d.quote.trim(), d.codes.join(',')])
+}
+
+export function calendarStatus(records: Recent[], recordTime: number, d: Draft): string {
+  const key = calendarKey(d)
+  const origin = originKey(d)
+  let changed = false
+  for (const row of records) {
+    for (const saved of row.receipts ?? []) {
+      if (saved.key === key) return row.time === recordTime ? '已添加' : '可能重复'
+      if (row.time === recordTime && saved.origin === origin) changed = true
+    }
+  }
+  return changed ? '已修改' : ''
+}
+
+export function saveReceipt(ctx: common.Context, recordTime: number, d: Draft, eventId: number): void {
+  if (!(eventId > 0)) return
+  const rows = current(ctx)
+  const index = rows.findIndex((r: Recent) => r.time === recordTime)
+  if (index < 0) return
+  const next = rows.slice()
+  const row = JSON.parse(JSON.stringify(rows[index])) as Recent
+  const receipt = new CalendarReceipt()
+  receipt.key = calendarKey(d)
+  receipt.origin = originKey(d)
+  receipt.eventId = eventId
+  row.receipts = [receipt,...(row.receipts ?? []).filter((r: CalendarReceipt) => r.key !== receipt.key)]
+  next[index] = row
+  commit(ctx,next)
 }

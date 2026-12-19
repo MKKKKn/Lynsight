@@ -7,6 +7,7 @@ import { pasteboard } from '@kit.BasicServicesKit'
 @Entry({ useSharedStorage: true })
 @Component
 struct FloatResult {
+  @LocalStorageProp('scanId') scanId: number = 0
   @LocalStorageProp('floatSelection') text: string = ''
   @LocalStorageProp('floatAnalysis') captureAnalysis: CaptureAnalysis | null = null
   @State copied: string = '复制'
@@ -19,11 +20,13 @@ struct FloatResult {
     Column({space:6}) {
       Row() {
         Button('收起留球').fontSize(13).height(30).fontColor('#191A1D').backgroundColor('#E7E8EC')
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
           .onClick(() => { this.command()?.collapse() })
         Blank()
         Text('识屏结果').fontSize(14).fontWeight(FontWeight.Bold).fontColor('#191A1D')
         Blank()
         Button(this.copied).fontSize(13).height(30).fontColor('#191A1D').backgroundColor('#E7E8EC')
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
           .onClick(async () => {
             try {
               await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN,this.text))
@@ -35,7 +38,7 @@ struct FloatResult {
       Scroll() {
         Column({space:8}) {
           if (this.text) {
-            QuickActions({source:this.text, captureAnalysis:this.captureAnalysis ?? undefined, inFloat:true})
+            QuickActions({source:this.text, recordTime:this.scanId, captureAnalysis:this.captureAnalysis ?? undefined, inFloat:true})
             OcrPreview({content:this.text})
           }
         }.width('100%')

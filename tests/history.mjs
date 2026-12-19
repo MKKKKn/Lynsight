@@ -6,7 +6,7 @@ const files = new Map([['/last-scan.json',JSON.stringify({time:15,text:'明天�
 const state = new Map()
 globalThis.AppStorage={get:k=>state.get(k),setOrCreate:(k,v)=>state.set(k,v)}
 globalThis.fs={readTextSync:p=>files.get(p),OpenMode:{},accessSync:p=>files.has(p),unlinkSync:p=>files.delete(p),openSync:p=>({fd:p}),writeSync:(p,v)=>files.set(p,v),closeSync:()=>{},renameSync:(p,q)=>{files.set(q,files.get(p));files.delete(p)}}
-const {loadHistory,readRecent,writeRecent,updateRecord,recordTitle,deleteRecord}=await import('data:text/javascript,'+encodeURIComponent(stripTypeScriptTypes(source)))
+const {loadHistory,readRecent,writeRecent,updateRecord,recordTitle,deleteRecord,calendarStatus,saveReceipt}=await import('data:text/javascript,'+encodeURIComponent(stripTypeScriptTypes(source)))
 const ctx={filesDir:''}
 assert.equal(recordTitle(loadHistory(ctx)[0]),'打篮球')
 const ids=Array.from({length:7},()=>writeRecent(ctx,'明天下午去图书馆复习'))
@@ -25,6 +25,16 @@ const photo=writeRecent(ctx,'整张照片')
 writeRecent(ctx,'取件码是3915',photo)
 assert.equal(recordTitle(readRecent(ctx)),'取快递')
 assert.equal(loadHistory(ctx).length,6)
+const task={title:'开会',date:'2027-01-01',clock:'11:00',place:'图书馆',codes:[],quote:'开会'}
+const last=readRecent(ctx).time
+saveReceipt(ctx,last,task,-1)
+assert.equal(calendarStatus(loadHistory(ctx),last,task),'')
+saveReceipt(ctx,last,task,55)
+updateRecord(ctx,last,undefined,[])
+assert.equal(calendarStatus(loadHistory(ctx),last,task),'已添加')
+assert.equal(calendarStatus(loadHistory(ctx),ids[4],task),'可能重复')
+assert.equal(calendarStatus(loadHistory(ctx),last,{...task,clock:'16:00'}),'已修改')
+assert.equal(readRecent(ctx,last).receipts[0].eventId,55)
 deleteRecord(ctx,0)
 assert.deepEqual(loadHistory(ctx),[])
 console.log('History migration, limit, title, independent chats, deletion and late writes passed')

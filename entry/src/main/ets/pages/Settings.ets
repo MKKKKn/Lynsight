@@ -1,3 +1,4 @@
+import { ExpandableNote } from '../ExpandableNote'
 import { common } from '@kit.AbilityKit'
 import { autoAnalyze, preferComputer, recognitionOption, saveRecognitionOption } from '../RecognitionSettings'
 import { configured, saveKey, removeKey, testKey, reason } from '../Service'
@@ -103,14 +104,16 @@ struct Settings {
             Toggle({ type: ToggleType.Switch, isOn: this.computerFirst }).selectedColor('#191A1D')
               .onChange((enabled: boolean) => { this.updateOption(preferComputer, enabled) })
           }.width('100%')
-          Text('请先在 Windows 启动 tools/StartOCR.cmd 并保持 HDC 调试连接。识屏图片通过 HDC 交给本机离线识别。电脑识别失败或没有文字时会尝试鸿蒙 OCR。')
-            .fontSize(14).fontColor('#606269').lineHeight(21)
+          ExpandableNote({
+            preview: '需要在 Windows 启动 StartOCR.cmd，并保持 HDC 调试连接。',
+            detail: '在 Windows 启动 tools/StartOCR.cmd，并保持 HDC 调试连接。识屏图片通过 HDC 交给本机离线识别。电脑识别失败或没有文字时会尝试鸿蒙 OCR。'
+          })
           Row() {
             Text('识屏成功后自动 AI 分析').layoutWeight(1)
             Toggle({ type: ToggleType.Switch, isOn: this.automaticAI }).selectedColor('#191A1D')
               .onChange((enabled: boolean) => { this.updateOption(autoAnalyze, enabled) })
           }.width('100%')
-          Text('需要已保存的 API Key。每次识屏成功会将框选范围内的文字发给百炼。选择全屏时会发送全屏文字。最多 3000 字符，每次分析最多发起两次模型请求，可能计费。')
+          Text('需要 API Key。自动分析会向百炼发送选区文字（全屏识别时发送全文），最多 3000 字符。每次最多两次请求，可能计费。')
             .fontSize(14).fontColor('#606269').lineHeight(21)
         }.width('100%').alignItems(HorizontalAlign.Start).padding(18).backgroundColor(Color.White).borderRadius(20)
       }.padding({ top: 28, left: 20, right: 20, bottom: 48 }).alignItems(HorizontalAlign.Start).width('100%').enabled(!this.busy)

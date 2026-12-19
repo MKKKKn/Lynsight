@@ -1,4 +1,5 @@
 export class Suggestion {
+  duration: number = 0
   label: string = ''
   kind: string
   value: string
@@ -29,19 +30,37 @@ export function eventTitle(source: string): string {
   return match ? match[0] : '灵识日程'
 }
 
+function minutesOfDay(clock: string, afternoon: boolean = false): number {
+  const nums = clock.match(/\d+/g)
+  if (!nums) return -1
+  let hour = Number(nums[0])
+  const minute = clock.includes('半') ? 30 : Number(nums[1] || 0)
+  if ((/下午|晚上/.test(clock) || afternoon && /^\d/.test(clock)) && hour < 12) hour += 12
+  if (/中午/.test(clock) && hour < 6) hour += 12
+  if (/凌晨|上午/.test(clock) && hour === 12) hour = 0
+  return hour > 23 || minute > 59 ? -1 : hour*60+minute
+}
+
+export function clockText(minutes: number): string {
+  return two(Math.floor(minutes/60)%24) + ':' + two(minutes%60)
+}
+
 function eventTime(input: string, now: Date): Suggestion | undefined {
-  const s = input.replace(/\s/g, '')
+  const s = input.replace(/\s/g, '').replace(/个半小时/g,'小时半')
     .replace(/[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九]/g,
       (num: string, pos: number, whole: string) => {
         const tail = whole.slice(pos + num.length)
         if (/(周|星期)$/.test(whole.slice(0,pos))) return num
-        return /^(天后|点|分)/.test(tail) ? chineseNumber(num) : num
+        return /^(天后|点|分|个?小时|月|日|号)/.test(tail) ? chineseNumber(num) : num
       })
-  const dates = s.match(/今天|明天|后天|大后天|\d+天后|(?:本|这|下)?(?:周|星期)[一二三四五六日天]|(?:\d{4}年)?\d{1,2}月\d{1,2}日|\d{4}-\d{1,2}-\d{1,2}/g)
+  const dates = s.match(/今天|明天|后天|大后天|\d+天后|(?:本|这|下)?(?:周|星期)[一二三四五六日天]|(?:\d{4}年)?\d{1,2}月\d{1,2}[日号]|\d{4}-\d{1,2}-\d{1,2}/g)
   
   const clocks = s.match(/(?:上午|下午|晚上|中午|早上|凌晨)?\d{1,2}(?:[:：]\d{2}|点(?:半|\d{1,2}分?)?)/g)
   if (!dates && !clocks) return undefined
-  if ((dates && dates.length !== 1) || (clocks && clocks.length !== 1)) {
+  const range = clocks && clocks.length === 2 ?
+    s.slice(s.indexOf(clocks[0])+clocks[0].length).split(clocks[1])[0] : ''
+  const span = /^(?:到|至|~|～|—|–|-)(?:次日|翌日)?$/.test(range)
+  if ((dates && dates.length !== 1) || (clocks && clocks.length !== 1 && !span)) {
     return new Suggestion('待核对', '请只选择一个日期和一个具体时间')
   }
   const d = new Date(now.getTime())
@@ -53,32 +72,42 @@ function eventTime(input: string, now: Date): Suggestion | undefined {
     else if (/周|星期/.test(day)) {
       const weekday = '一二三四五六日'.indexOf(day.slice(-1).replace('天','日'))
       let diff = weekday - (d.getDay()+6)%7
-      if (day.startsWith('下')) diff += 7
+      if (day.startsWith('下') || (diff < 0 && /^(周|星期)/.test(day))) diff += 7
       d.setDate(d.getDate()+diff)
     } else {
       const parts = day.match(/\d+/g)
       if (!parts) return undefined
-      const year = parts.length === 3 ? Number(parts[0]) : now.getFullYear()
+      let year = parts.length === 3 ? Number(parts[0]) : now.getFullYear()
       const month = Number(parts[parts.length-2])
       const date = Number(parts[parts.length-1])
+      if (parts.length === 2 && (month < now.getMonth()+1 ||
+        (month === now.getMonth()+1 && date < now.getDate()))) year++
       d.setFullYear(year,month-1,date)
       if (d.getMonth() !== month-1 || d.getDate() !== date) return new Suggestion('待核对','日期无效，请检查原文')
     }
   }
   if (!clocks) return new Suggestion('日程', dateText(d))
-  const clock = clocks[0]
-  const nums = clock.match(/\d+/g)
-  if (!nums) return undefined
-  let hour = Number(nums[0])
-  const minute = clock.includes('半') ? 30 : Number(nums[1] || 0)
-  if (/下午|晚上/.test(clock) && hour < 12) hour += 12
-  if (clock.includes('中午') && hour < 6) hour += 12
-  if (/凌晨|上午/.test(clock) && hour === 12) hour = 0
-  if (hour > 23 || minute > 59) return new Suggestion('待核对','时间无效，请检查原文')
-  d.setHours(hour,minute,0,0)
-  if (!dates) return new Suggestion('日程',two(hour)+':'+two(minute))
-  const stamp = d.getFullYear()+'-'+two(d.getMonth()+1)+'-'+two(d.getDate())+' '+two(hour)+':'+two(minute)
-  return new Suggestion('日程',stamp,d.getTime())
+  const start = minutesOfDay(clocks[0])
+  if (start < 0) return new Suggestion('待核对','时间无效，请检查原文')
+  let duration = 0
+  if (span) {
+    const tomorrow = /次日|翌日/.test(range)
+    const end = minutesOfDay(clocks[1], !tomorrow && /下午|晚上/.test(clocks[0]))
+    duration = end - start + (tomorrow ? 1440 : 0)
+    if (end < 0 || duration <= 0 || duration > 1440) return new Suggestion('待核对','请核对结束时间，跨天请写明次日')
+  } else {
+    const lengthText = s.replace(/(?:提前|推迟|延后|提醒)(?:\d+个?)?半?小时半?/g,'')
+    const hours = lengthText.match(/(\d+(?:\.\d+)?)个?(半)?小时(半)?(?:(\d+)分钟)?/)
+    const mins = lengthText.match(/(\d+)分钟/)
+    if (hours) duration = Number(hours[1])*60 + (hours[2] || hours[3] ? 30 : 0) + Number(hours[4] || 0)
+    else if (lengthText.includes('半小时')) duration = 30
+    else if (mins && !/(提前|推迟|延后|提醒)\d+分钟/.test(s)) duration = Number(mins[1])
+    if (duration > 1440 || !Number.isInteger(duration)) return new Suggestion('待核对','请核对持续时长')
+  }
+  d.setHours(Math.floor(start/60),start%60,0,0)
+  const item = new Suggestion('日程',(dates ? dateText(d)+' ' : '')+clockText(start),dates ? d.getTime() : 0)
+  item.duration = duration
+  return item
 }
 
 export function suggestions(input: string, now: Date = new Date()): Suggestion[] {
@@ -140,6 +169,7 @@ export function timestamp(day: string, clock: string): number {
 }
 
 export class Draft {
+  duration: number = 0
   edited: boolean = false
   title: string = ''
   date: string = ''
@@ -172,6 +202,7 @@ export function localDraft(part: string, now: Date = new Date()): Draft {
   draft.period = period ? period[0] : ''
   const item = suggestions(part,now).find((s: Suggestion) => s.kind === '日程' || s.kind === '待核对')
   if (item && item.kind === '日程') {
+    draft.duration = item.duration
     draft.date = item.value.includes('-') ? item.value.slice(0,10) : ''
     draft.clock = item.value.includes(':') ? item.value.slice(-5) : ''
   } else if (item) draft.warning = item.value
@@ -179,22 +210,95 @@ export function localDraft(part: string, now: Date = new Date()): Draft {
 }
 
 export function schedules(text: string, now: Date = new Date()): Draft[] {
+  if (/取消|改到|改为|推迟|调整至/.test(text)) {
+    const clauses = text.split(/[。；;]/).filter((clause: string) => !!clause.trim())
+    if (clauses.length < 2) return []
+    const retained: Draft[] = []
+    for (const clause of clauses) {
+      if (!/取消|改到|改为|推迟|调整至/.test(clause)) retained.push(...schedules(clause,now))
+    }
+    return retained
+  }
   const whole = localDraft(text,now)
-  if (/取消|改到|改为|推迟|调整至/.test(text)) return []
-  const split = text.split(/[，,。；;\n]/).map((part: string) => localDraft(part,now))
-    .filter((d: Draft) => !!d.date || !!d.clock)
-  if (split.length > 1 && split.every((d: Draft) => !!d.date)) return split
-  if (whole.warning || whole.date || whole.clock || whole.period || /周末|记得|有空/.test(text)) return [whole]
+  const pieces = text.split(/[，,。；;\n]/)
+  const groups: string[] = []
+  let current = ''
+  for (const part of pieces) {
+    if (!part.trim()) continue
+    const partTime = eventTime(part,now)
+    const lastTime = partTime && current ? eventTime(current,now) : undefined
+    if (partTime && lastTime && partTime.kind === '日程' && lastTime.kind === '日程' &&
+      (partTime.value.includes('-') || (lastTime.value.includes(':') && partTime.value.includes(':')))) {
+      groups.push(current)
+      current = ''
+    }
+    current += (current ? '，' : '') + part
+  }
+  if (current) groups.push(current)
+  if (groups.length > 1) {
+    let day = ''
+    return groups.map((part: string) => {
+      const d = localDraft(part,now)
+      if (d.date) day = d.date
+      else if (d.clock && day) d.date = day
+      return d
+    })
+  }
+  if (!whole.warning && !whole.clock && /[?？]$/.test(text.trim()) && eventTitle(text) === '灵识日程' &&
+    !/约会|记得|提醒|别忘/.test(text)) return []
+  if (whole.codes.length > 1 && isPickup(whole.title)) {
+    const parcels = text.split(/[。；;\n]/).filter((v: string) => pickupCodes(v).length === 1)
+    if (parcels.length === whole.codes.length) {
+      return parcels.map((part: string) => {
+        const parcel = localDraft(part,now)
+        parcel.title = '取快递'
+        parcel.codes = pickupCodes(part)
+        const items = suggestions(part,now)
+        parcel.details = pickupDetails(items,parcel.codes)
+        parcel.place = items.find((a: Suggestion) => a.kind === '取件码')?.label || ''
+        return parcel
+      })
+    }
+  }
+  if (whole.warning || whole.date || whole.clock || whole.period || /周末|记得|有空|别忘|提醒我/.test(text)) return [whole]
   return []
 }
 
+export class CalendarRange {
+  start: number = 0
+  end: number = 0
+  past: boolean = false
+  allDay: boolean = false
+}
+
+export function calendarRange(d: Draft, now: Date = new Date()): CalendarRange {
+  const range = new CalendarRange()
+  const day = d.date || dateText(now)
+  range.allDay = !d.clock
+  const valid = timestamp(day,d.clock || '00:00')
+  if (!Number.isFinite(valid)) throw new Error('invalid')
+  range.start = range.allDay ? Date.parse(day+'T00:00:00Z') : valid
+  range.end = range.start + (range.allDay ? 86400000-1 : (d.duration || 60)*60000)
+  range.past = range.allDay ? day < dateText(now) : range.end <= now.getTime()
+  return range
+}
+
+export function displayTime(d: Draft): string {
+  if (!d.clock) return d.period ? d.period + '，暂设全天' : '全天'
+  if (!d.duration) return d.clock
+  const end = minutesOfDay(d.clock) + d.duration
+  return d.clock + ' – ' + (end >= 1440 ? '次日 ' : '') + clockText(end)
+}
 
 export function isPickup(title: string): boolean {
   return /(?:取|拿|领|收).{0,4}(快递|包裹)|取件|取货|提货/.test(title)
 }
 
 export function calendarNotes(draft: Draft): string {
-  const notes = eventNotes(draft.quote)
+  const quote = isPickup(draft.title) || draft.codes.length ? draft.quote :
+    draft.quote.split(/[，,。；;\n]/).filter((part: string) =>
+      !/驿站|快递|取件码|取包裹/.test(part) && !!part.trim()).join('\n')
+  const notes = eventNotes(quote)
   const lines: string[] = []
   if (draft.codes.length) lines.push('取件码：' + draft.codes.join('、'))
   for (const detail of draft.details) {
@@ -280,9 +384,15 @@ export function groupCards(drafts: Draft[], items: Suggestion[], facts: string[]
     const candidates = delivery ? pickups : list.tasks.filter((t: TaskCard) => !t.pickup)
     let matches = candidates.filter((t: TaskCard) => {
       const quote = t.draft.quote.replace(/\s/g,'')
-      return t.draft.ai && quote.includes(item.value) && (!item.label || quote.includes(item.label))
+      const source = item.kind === '手机号' ? quote.replace(/[-－]/g,'') : quote
+      return source.includes(item.value) && (!item.label || quote.includes(item.label))
     })
-    if (delivery && pickups.length === 1) matches = pickups
+    if (delivery && pickups.length === 1) {
+      const station = pickups[0].draft.place
+      if (!station.includes('驿站') || !item.label.includes('驿站') || item.label === '驿站' ||
+        station === item.label) matches = pickups
+      else matches = []
+    }
     if (delivery && matches.length !== 1 && item.label.includes('驿站') && item.label !== '驿站') {
       matches = pickups.filter((t: TaskCard) => items.some((a: Suggestion) =>
         a.kind === '取件码' && a.label === item.label && t.draft.codes.includes(a.value)))
