@@ -1,8 +1,14 @@
+import { currentPlan, applyReply } from '../CardCommand'
+import { Turn } from '../Conversation'
+import { askRecent, reason } from '../Service'
+import { Recent, readRecent, writeRecent } from '../Recent'
+import { configured } from '../Service'
+import { saveRecognitionOption } from '../RecognitionSettings'
 import { autoAnalyze, preferComputer, recognitionOption } from '../RecognitionSettings'
 import { CaptureAnalysis } from '../Service'
 import { CropView } from '../CropView'
 import { Box } from '../Geometry'
-import { TodoList } from '../ScheduleCard'
+import { TodoList, addToCalendar } from '../ScheduleCard'
 import { QuickActions } from '../QuickActions'
 import { floatView, floatingBall, screenshot } from '@kit.ArkUI'
 import { image } from '@kit.ImageKit'
@@ -15,22 +21,32 @@ import { BusinessError } from '@kit.BasicServicesKit'
 
 const permission: Permissions = 'ohos.permission.USE_FLOAT_BALL'
 const capturePermission: Permissions = 'ohos.permission.CUSTOM_SCREEN_CAPTURE'
-const green = '#136655'
-const pale = '#DCEBE5'
-const ink = '#183D38'
+const graphite = '#191A1D'
+const pale = '#E7E8EC'
+const ink = '#191A1D'
 
 @Entry
 @Component
 struct Ball {
+  @State tab: number = 0
+  @State detail: number = -1
+  @State expanded: boolean = false
+  @State editing: boolean = false
+  @State hasKey: boolean = false
+  @State autoAI: boolean = false
+  @State saving: boolean = false
+  @StorageLink('recentScan') @Watch('scanChanged') recent: Recent = new Recent()
+  @StorageLink('recentFailure') failure: boolean = false
   @State original: image.PixelMap | undefined = undefined
   @State cropError: string = ''
   @State partial: boolean = false
   @State nativeReady: boolean = false
   @State nativeOn: boolean = false
   @State nativeNote: string = ''
-  private view?: floatView.FloatViewController
+  private view: floatView.FloatViewController | undefined = undefined
   @State returnBack: boolean = false
   private restarting: boolean = false
+  private backAfterResume: boolean = false
   @State popup: boolean = false
   @State captureAnalysis: CaptureAnalysis | undefined = undefined
   private popupScroll: Scroller = new Scroller()
@@ -64,6 +80,7 @@ struct Ball {
   }
 
   aboutToAppear(): void {
+    this.recent = readRecent(this.context())
     this.refresh()
     try {
       this.nativeReady = deviceInfo.sdkApiVersion >= 26 && floatView.isFloatViewEnabled()
@@ -99,14 +116,14 @@ struct Ball {
     let stoppedBall = false
     try {
       const template = floatView.FloatViewTemplateType.ROUNDED_RECTANGLE
-      const view = await floatView.create({ context: this.context(), templateType: template, isConfirmOnClose: false })
+      const view = await floatView.create({ context: this.context(), templateType: template, isConfirmOnClose: true })
       v = view
       this.view = view
       stage = '加载'
       const storage = new LocalStorage()
       const command: CaptureCommand = {
-        continueCapture: () => { this.continueCapture(view) },
-        prepareCalendar: () => this.prepareCalendar(view)
+        collapse: () => { this.collapseResult(view) },
+        prepareCalendar: () => this.restoreForeground(view)
       }
       storage.setOrCreate('floatCapture', command)
       storage.setOrCreate('floatSelection', this.selection())
@@ -124,7 +141,6 @@ struct Ball {
       try {
         await c.stopFloatingBall()
         stoppedBall = true
-        this.active = false
         const timer = setTimeout(confirmStop, 1800)
         await stopped
         clearTimeout(timer)
@@ -144,7 +160,13 @@ struct Ball {
           confirmStart(false)
           if (ready) {
             this.view = undefined
-            if (AppStorage.get<boolean>('lingForeground')) this.resumeBall(c)
+            const resume = this.restarting || (info.state === floatView.FloatViewState.ERROR &&
+              !!AppStorage.get<boolean>('lingForeground'))
+            const back = this.backAfterResume
+            this.backAfterResume = false
+            this.restarting = false
+            this.active = false
+            if (resume) this.resumeBall(c,back)
           }
         }
       })
@@ -161,6 +183,7 @@ struct Ball {
       return true
     } catch (e) {
       if (this.view === v) this.view = undefined
+      if (stoppedBall) this.active = false
       if (v) await v.stop().catch(() => {})
       if (stoppedBall) await this.resumeBall(c)
       this.nativeNote = '闪控窗' + stage + '失败 · ' + ((e as BusinessError).code || (e as Error).message)
@@ -168,45 +191,58 @@ struct Ball {
     }
   }
 
-  private async resumeBall(c: floatingBall.FloatingBallController): Promise<void> {
+  private async resumeBall(c: floatingBall.FloatingBallController, back: boolean = false): Promise<void> {
     if (this.ctrl !== c) return
     try {
-      this.status = '点击识屏'
+      this.status = this.original ? '请框选' : '点击识屏'
+      this.pending = true
       await c.startFloatingBall(this.params())
       this.active = true
-      if (this.restarting) {
-        await this.context().moveAbilityToBackground()
-      }
+      if (back) await this.context().moveAbilityToBackground()
     } catch (e) {
+      console.warn('LingShi resume failed ' + (e as BusinessError).code)
       this.nativeNote = '请重新开启闪控球 · ' + (e as BusinessError).code
+      return
     } finally {
-      this.restarting = false
+      this.pending = false
     }
   }
 
-  private async continueCapture(v: floatView.FloatViewController): Promise<void> {
-    if (this.view !== v || this.restarting) return
+  private async collapseResult(v: floatView.FloatViewController): Promise<void> {
+    if (this.view !== v || this.restarting || this.taking) return
+    const background = !AppStorage.get<boolean>('lingForeground')
     this.restarting = true
+    this.backAfterResume = background
     try {
-      await this.prepareCalendar(v)
+      await this.restoreForeground(v)
+      if (this.view !== v) return
       await v.stop()
     } catch (e) {
       this.restarting = false
+      this.backAfterResume = false
       this.fail(e as BusinessError)
+      this.getUIContext().getPromptAction().showToast({message:'收起失败，请重试'})
     }
   }
 
-  private async prepareCalendar(v: floatView.FloatViewController): Promise<void> {
+  private async restoreForeground(v: floatView.FloatViewController): Promise<void> {
     if (AppStorage.get<boolean>('lingForeground')) return
     await v.restoreMainWindow()
     for (let attempt = 0; attempt < 20; attempt++) {
       if (AppStorage.get<boolean>('lingForeground')) return
       await new Promise<void>((resolve) => setTimeout(resolve, 50))
     }
-    throw new Error('无法启动系统日历')
+    throw new Error('无法恢复主窗口')
   }
 
   onPageShow(): void {
+    if (AppStorage.get<boolean>('showLastScan')) {
+      AppStorage.setOrCreate('showLastScan',false)
+      this.tab = 0
+      this.editing = false
+      this.expanded = false
+      this.captureAnalysis = undefined
+    }
     this.refresh()
     try {
       this.nativeReady = deviceInfo.sdkApiVersion >= 26 && floatView.isFloatViewEnabled()
@@ -218,6 +254,8 @@ struct Ball {
   }
 
   private refresh(): void {
+    this.autoAI = this.optionEnabled(autoAnalyze)
+    configured().then((ok:boolean) => { this.hasKey = ok }).catch(() => { this.hasKey = false })
     try {
       this.supported = floatingBall.isFloatingBallEnabled()
       this.allowed = this.manager.checkAccessTokenSync(this.context().applicationInfo.accessTokenId, capturePermission) === 0
@@ -363,35 +401,35 @@ struct Ball {
     Scroll() {
       Column({ space: 16 }) {
         QuickActions({ source: this.selection(), captureAnalysis: this.captureAnalysis })
-        Text(this.selection()).fontColor('#48655F').fontSize(15)
+        Text(this.selection()).fontColor('#606269').fontSize(15)
       }.width('100%').padding(22)
-    }.backgroundColor('#F3F8F5')
+    }.backgroundColor('#F3F4F6')
   }
 
   @Builder
   selectionPanel() {
     Row({ space: 6 }) {
-      Button(this.byLine ? '改按段选' : '改按行选').fontSize(14).backgroundColor('#DCEBE5').fontColor(green)
+      Button(this.byLine ? '改按段选' : '改按行选').fontSize(14).backgroundColor('#E7E8EC').fontColor(graphite)
         .onClick(() => { this.byLine = !this.byLine; this.regroup() })
-      Button(this.listMode ? '原图点选' : '列表点选').fontSize(14).backgroundColor('#DCEBE5').fontColor(green)
+      Button(this.listMode ? '原图点选' : '列表点选').fontSize(14).backgroundColor('#E7E8EC').fontColor(graphite)
         .onClick(() => { this.listMode = !this.listMode })
       Blank()
-      Text(this.picked.length + ' / ' + this.boxes.length).fontColor(green)
+      Text(this.picked.length + ' / ' + this.boxes.length).fontColor(graphite)
     }.width('100%')
-    Text('点蓝框选择，再点取消。切换行与段会重选。').fontSize(13).fontColor('#48655F')
+    Text('点文字框选择，再点取消。切换行与段会重选。').fontSize(13).fontColor('#606269')
     Row({ space: 8 }) {
       Button(this.picked.length ? '复制所选 · ' + this.picked.length : '复制全部文字')
-        .layoutWeight(1).backgroundColor(green).onClick(() => { this.copyResult(!this.picked.length) })
-      Button('快捷操作').enabled(this.picked.length > 0).fontSize(14).backgroundColor('#136655')
+        .layoutWeight(1).backgroundColor(graphite).onClick(() => { this.copyResult(!this.picked.length) })
+      Button('快捷操作').enabled(this.picked.length > 0).fontSize(14).backgroundColor('#191A1D')
         .onClick(() => { this.showActions = true })
         .bindSheet($$this.showActions, this.actionsSheet(), { height: SheetSize.LARGE, showClose: true })
-      Button('取消选择').fontSize(14).enabled(this.picked.length > 0).backgroundColor('#DCEBE5').fontColor(green)
+      Button('取消选择').fontSize(14).enabled(this.picked.length > 0).backgroundColor('#E7E8EC').fontColor(graphite)
         .onClick(() => { this.picked = [] })
     }.width('100%')
     if (this.listMode) {
       ForEach(this.boxes, (r: Region, i: number) => {
         Text((this.picked.includes(i) ? '✓  ' : '○  ') + r.value).width('100%').padding(12).fontColor(ink)
-          .backgroundColor(this.picked.includes(i) ? '#C6F9BC' : Color.White).borderRadius(12)
+          .backgroundColor(this.picked.includes(i) ? '#E7E8EC' : Color.White).borderRadius(12)
           .onClick(() => this.selectBox(i))
       }, (r: Region, i: number) => String(this.byLine) + '-' + i)
     } else if (this.preview) {
@@ -400,8 +438,8 @@ struct Ball {
         ForEach(this.boxes, (r: Region, i: number) => {
           Row().width(r.w*100 + '%').height(r.h*100 + '%')
             .position({ x: r.x*100 + '%', y: r.y*100 + '%' })
-            .border({ width: 1, color: this.picked.includes(i) ? green : '#4381EF' })
-            .backgroundColor(this.picked.includes(i) ? '#805EE991' : '#224388F4')
+            .border({ width: 1, color: this.picked.includes(i) ? graphite : '#83868D' })
+            .backgroundColor(this.picked.includes(i) ? '#55767880' : '#18FFFFFF')
             .accessibilityText('选区 ' + (i+1)).onClick(() => this.selectBox(i))
         }, (r: Region, i: number) => String(this.byLine) + '-' + i)
       }.width('100%').aspectRatio(this.ratio)
@@ -409,11 +447,11 @@ struct Ball {
     if (this.picked.length) {
       QuickActions({ source: this.selection(), captureAnalysis: this.captureAnalysis })
       Text(this.selection()).width('100%').fontSize(16).fontColor(ink).padding(12)
-        .backgroundColor('#DDF4E6').borderRadius(12).copyOption(CopyOptions.LocalDevice)
+        .backgroundColor('#E7E8EC').borderRadius(12).copyOption(CopyOptions.LocalDevice)
     } else {
       Text(this.result).width('100%').fontSize(16).fontColor(ink).copyOption(CopyOptions.LocalDevice)
     }
-    Button(this.picked.length ? '复制所选文字' : '复制全部文字').width('100%').backgroundColor(green).onClick(() => { this.copyResult(!this.picked.length) })
+    Button(this.picked.length ? '复制所选文字' : '复制全部文字').width('100%').backgroundColor(graphite).onClick(() => { this.copyResult(!this.picked.length) })
   }
 
   private async copyResult(all: boolean = false): Promise<void> {
@@ -436,10 +474,17 @@ struct Ball {
 
   private prepareResult(): void {
     this.picked = this.boxes.map((row: Region, index: number) => index)
+    this.tab = 0
+    this.editing = false
+    this.expanded = false
+    writeRecent(this.context(),this.result)
     if (!this.optionEnabled(autoAnalyze)) return
     const source = this.selection()
     if (source && source.length <= 3000 && this.captureAnalysis?.source !== source) {
       this.captureAnalysis = new CaptureAnalysis(source)
+      const ctx = this.context()
+      const text = this.result
+      this.captureAnalysis.answer.then((plan) => { writeRecent(ctx,text,plan) }).catch(() => {})
     }
   }
 
@@ -457,27 +502,27 @@ struct Ball {
       Row() {
         Text('灵识 · 识屏结果').fontSize(20).fontWeight(FontWeight.Bold).fontColor(ink)
         Blank()
-        Button(this.returnBack ? '返回原应用' : '关闭').backgroundColor(pale).fontColor(green)
+        Button(this.returnBack ? '返回原应用' : '关闭').backgroundColor(pale).fontColor(graphite)
           .onClick(() => this.closePopup())
       }.width('100%')
       Scroll(this.popupScroll) {
         Column({space:12}) {
-          if (this.nativeNote) { Text(this.nativeNote).fontColor('#85561A') }
-          Text(this.message).fontSize(14).fontColor(green)
+          if (this.nativeNote) { Text(this.nativeNote).fontColor('#606269') }
+          Text(this.message).fontSize(14).fontColor(graphite)
           if (!this.reading && !this.taking && !this.result) {
             Text('可通过 HDC 使用本机 Windows 离线识别。在设置中可以开启电脑 OCR 优先。')
               .fontSize(15).lineHeight(23).fontColor(ink)
-            Button('用电脑识别本张').fontColor(green).backgroundColor(pale).onClick(() => { this.retry(true) })
-            Button('重试鸿蒙识别').fontColor(green).backgroundColor(pale).onClick(() => { this.retry(false) })
+            Button('用电脑识别本张').fontColor(graphite).backgroundColor(pale).onClick(() => { this.retry(true) })
+            Button('重试鸿蒙识别').fontColor(graphite).backgroundColor(pale).onClick(() => { this.retry(false) })
           }
           if (this.result && !this.reading) {
-            QuickActions({source:this.selection(), captureAnalysis:this.captureAnalysis})
-            Button('复制全文').backgroundColor(green).onClick(() => { this.copyResult(true) })
+            QuickActions({source:this.selection(), remember:true, captureAnalysis:this.captureAnalysis})
+            Button('复制全文').backgroundColor(graphite).onClick(() => { this.copyResult(true) })
             Text(this.result).width('100%').fontSize(15).fontColor(ink)
           }
         }.width('100%').padding({ bottom:32 })
       }.layoutWeight(1).align(Alignment.Top)
-    }.width('100%').height('100%').padding({left:18,right:18,top:24}).backgroundColor('#F3F8F5')
+    }.width('100%').height('100%').padding({left:18,right:18,top:24}).backgroundColor('#F3F4F6')
   }
 
   private async retry(desktop: boolean): Promise<void> {
@@ -506,6 +551,10 @@ struct Ball {
   }
 
   onBackPress(): boolean {
+    if (!this.original && this.tab !== 0) {
+      this.tab = 0
+      return true
+    }
     if (!this.original) return false
     this.cancelCrop()
     return true
@@ -607,9 +656,12 @@ struct Ball {
     this.pending = true
     this.note = ''
     try {
+      if (this.view) {
+        await this.view.stop()
+        return
+      }
       if (this.active && this.ctrl) {
-        if (this.view) await this.view.stop()
-        else await this.ctrl.stopFloatingBall()
+        await this.ctrl.stopFloatingBall()
         this.active = false
         return
       }
@@ -678,7 +730,7 @@ struct Ball {
   @Builder
   line(key: string, value: string) {
     Row() {
-      Text(key).fontColor('#54716B').fontSize(15)
+      Text(key).fontColor('#606269').fontSize(15)
       Blank()
       Text(value).fontColor(ink).fontWeight(FontWeight.Medium)
     }.width('100%').padding({ top: 12, bottom: 12 })
@@ -691,9 +743,9 @@ struct Ball {
           cancel:() => this.cancelCrop(), finish:(box?: Box) => { this.finishCrop(box) } })
       } else if (this.taking && this.returnBack && !this.popup) {
         Column({ space: 12 }) {
-          LoadingProgress().width(40).height(40).color(green)
+          LoadingProgress().width(40).height(40).color(graphite)
           Text('正在识别…').fontColor(ink)
-        }.justifyContent(FlexAlign.Center).width('100%').height('100%').backgroundColor('#F3F8F5')
+        }.justifyContent(FlexAlign.Center).width('100%').height('100%').backgroundColor('#F3F4F6')
       } else {
         this.home()
       }
@@ -701,77 +753,457 @@ struct Ball {
   }
 
   @Builder
+  @Builder
   home() {
-    Scroll() {
-      Column({ space: 18 }) {
-        Row() {
-          Text('灵识').fontWeight(FontWeight.Bold).fontColor(ink).fontSize(30)
-          Blank()
-          Button('设置').fontSize(14).backgroundColor('#DCEBE5').fontColor(green)
-            .onClick(() => { this.getUIContext().getRouter().pushUrl({ url: 'pages/Settings' }) })
-        }.width('100%')
-        Column({ space: 18 }) {
-          Text(this.active ? '●  已开启' : '○  未开启').fontColor('#C6F9BC').fontSize(15)
-          Text(this.count + ' 次').fontSize(48).fontColor(Color.White).fontWeight(FontWeight.Bold)
-          Text(this.reading ? '正在识别…' : this.taking ? '正在截屏…' : '本次识屏次数').fontColor('#DBEBE7').fontSize(14)
-          Button(this.pending ? '处理中…' : this.active ? '关闭闪控球' : '开启闪控球')
-            .backgroundColor('#C6F9BC').fontColor(ink).width('100%').height(48)
-            .enabled(!this.pending && !this.taking && !this.reading && (this.active || this.supported))
-            .onClick(() => { this.toggle() })
-        }.padding(26).width('100%').backgroundColor('#104E45').borderRadius(26)
-        Row() {
-          Text('原生闪控窗').fontColor(ink).fontSize(16)
-          Blank()
-          if (!this.nativeReady) {
-            Text('设备暂不支持').fontSize(14).fontColor('#85561A')
-          } else {
-            Button(this.nativeOn ? '已授权' : '授权闪控窗').enabled(!this.nativeOn && !this.pending)
-              .backgroundColor(pale).fontColor(green).fontSize(14).onClick(async () => {
-                this.pending = true
-                try { await this.enableView() }
-                finally { this.pending = false }
-              })
+    Stack({alignContent:Alignment.Bottom}) {
+      Column() {
+        if (this.tab === 0) {
+          this.dashboard()
+        } else if (this.tab === 1) {
+          this.controls()
+        } else {
+          this.profile()
+        }
+      }.width('100%').height('100%').padding({bottom:96})
+      Row({space:5}) {
+        this.nav(0,'首页',$r('app.media.ui_house'),$r('app.media.ui_house_active'))
+        this.nav(1,'闪控组件',$r('app.media.ui_lens'),$r('app.media.ui_lens_active'))
+        this.nav(2,'我的',$r('app.media.ui_user'),$r('app.media.ui_user_active'))
+      }.width('91%').constraintSize({maxWidth:500}).padding(6).borderRadius(36)
+        .backgroundColor('#CCFFFFFF').backdropBlur(28).border({width:1,color:Color.White})
+        .shadow({radius:24,color:'#1F171A22',offsetY:6}).margin({bottom:22})
+    }.width('100%').height('100%')
+      .linearGradient({angle:154,colors:[['#E1E3E8',0],['#F7F8FA',0.36],['#EDEEF1',0.76],['#DEE0E5',1]]})
+      .bindSheet($$this.popup, this.resultPopup(), {height: SheetSize.LARGE, showClose: false, onDisappear: () => { if (!this.popup) this.closePopup() } })
+  }
+
+  @Builder
+  nav(i:number,label:string,icon:Resource,selected:Resource) {
+    Column({space:3}) {
+      if (this.tab === i) {
+        Image(selected).width(21).height(21)
+      } else {
+        Image(icon).width(21).height(21)
+      }
+      Text(label).fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.tab === i ? Color.White : '#575960')
+    }.height(52).layoutWeight(1).justifyContent(FlexAlign.Center).borderRadius(27)
+      .backgroundColor(this.tab === i ? ink : Color.Transparent)
+      .onClick(() => { this.tab = i; this.refresh() })
+  }
+
+  @Builder
+  heading(title:string) {
+    Row() {
+      Text(title).fontSize(30).fontWeight(FontWeight.Bold).fontColor(ink)
+      Blank()
+      if (this.tab === 0) {
+        Text(this.hasKey ? '●  AI 已配置' : '○  本地模式').fontColor(ink).fontSize(12)
+          .padding({left:13,right:13,top:7,bottom:7}).backgroundColor('#BFFFFFFF').borderRadius(18)
+          .onClick(() => this.openSettings())
+      }
+    }.width('100%')
+  }
+
+  @Builder
+  section(label:string) {
+    Text(label).fontSize(18).fontWeight(FontWeight.Bold).fontColor(ink).width('100%').margin({top:5})
+  }
+
+  private openSettings(): void {
+    this.getUIContext().getRouter().pushUrl({url:'pages/Settings'})
+  }
+
+  private pictures(pick:boolean = false): void {
+    this.getUIContext().getRouter().pushUrl({url:'pages/Index',params:{pick:pick}})
+  }
+
+  private stamp(): string {
+    const d = new Date(this.recent.time)
+    return (d.getMonth()+1) + '月' + d.getDate() + '日  ' + String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0')
+  }
+
+  @State question: string = ''
+  @State turns: Turn[] = []
+  @State waiting: string = ''
+  @State chatError: string = ''
+  @State folded: boolean = false
+  @State composing: boolean = false
+  private chatEpoch: number = 0
+  private chatTime: number = 0
+  private feed: Scroller = new Scroller()
+
+  private scanChanged(): void {
+    if (this.chatTime === this.recent.time) return
+    this.chatTime = this.recent.time
+    this.resetChat()
+  }
+
+  private resetChat(): void {
+    this.chatEpoch++
+    this.turns = []
+    this.waiting = ''
+    this.question = ''
+    this.chatError = ''
+    this.folded = false
+    this.composing = false
+  }
+
+  private async submitQuestion(): Promise<void> {
+    if (this.waiting || !this.question.trim() || !this.recent.text) return
+    if (!this.hasKey) {
+      this.openSettings()
+      return
+    }
+    const epoch = ++this.chatEpoch
+    const scan = this.recent
+    this.chatTime = scan.time
+    const question = this.question.trim()
+    this.waiting = question
+    this.question = ''
+    this.chatError = ''
+    this.folded = false
+    this.composing = false
+    this.getUIContext().getFocusController().clearFocus()
+    this.feed.scrollTo({xOffset:0,yOffset:0})
+    try {
+      const plan = currentPlan(scan.text,scan.time,scan.plan)
+      const snapshot = JSON.stringify(scan.plan)
+      const cards = JSON.stringify({cards:plan.drafts,items:plan.items})
+      const reply = await askRecent(scan.text,scan.time,scan.plan?.summary ?? '',this.turns,question,cards)
+      if (epoch !== this.chatEpoch || scan.time !== this.recent.time) return
+      if (JSON.stringify(this.recent.plan) !== snapshot) throw new Error('unclear')
+      const result = applyReply(reply,question,plan)
+      if (result.update) writeRecent(this.context(),scan.text,plan)
+      let answer = result.answer
+      if (result.calendar || result.copy) {
+        if (this.tab !== 0 || !AppStorage.get<boolean>('lingForeground') || this.original || this.popup) {
+          answer += '\n当前不在首页，未执行快捷操作。'
+        } else if (result.calendar) {
+          try {
+            answer += '\n' + await addToCalendar(this.context(),result.calendar.draft,result.calendar.actions)
+          } catch {
+            answer += '\n无法打开系统日历，请从卡片重试。'
           }
-        }.width('100%')
-        if (this.nativeNote) { Text(this.nativeNote).fontSize(14).fontColor('#85561A') }
-        if (this.preview) {
-          Row() {
-            Text('识别结果').fontColor(ink).fontSize(18)
-            Blank()
-            Button('清除').enabled(!this.reading).backgroundColor('#DCEBE5').fontColor(green).onClick(() => {
-              this.clearPreview()
-              this.status = '点击识屏'
-              if (this.active) this.ctrl?.updateFloatingBall(this.params()).catch((e: BusinessError) => console.warn(e.message))
+        } else if (result.copy) {
+          try {
+            await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN,result.copy.value))
+            answer = '已复制' + result.copy.kind + ' · ' + result.copy.value
+          } catch {
+            answer = '复制失败，请从卡片重试。'
+          }
+        }
+      }
+      if (epoch !== this.chatEpoch || scan.time !== this.recent.time) return
+      this.turns = this.turns.concat([new Turn(question,answer)])
+    } catch (e) {
+      if (epoch !== this.chatEpoch) return
+      this.question = question
+      this.chatError = reason(e as Error)
+    } finally {
+      if (epoch === this.chatEpoch) this.waiting = ''
+    }
+  }
+
+  private async copyAnswer(value:string): Promise<void> {
+    try {
+      await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN,value))
+      this.getUIContext().getPromptAction().showToast({message:'回答已复制'})
+    } catch {
+      this.getUIContext().getPromptAction().showToast({message:'请长按回答复制'})
+    }
+  }
+
+  @Builder
+  conversation() {
+    if (this.turns.length || this.waiting || this.chatError) {
+      Row({space:14}) {
+        Text('识屏问答').fontSize(18).fontWeight(FontWeight.Bold).fontColor(ink)
+        Blank()
+        Text(this.folded ? '展开' : '收起').fontSize(14).fontColor(ink).onClick(() => { this.folded = !this.folded })
+        Text('清空对话').fontSize(14).fontColor('#606269').onClick(() => {
+          this.getUIContext().showAlertDialog({title:'清空本次对话？',message:'最近识别和智能事项将保留。',
+            primaryButton:{value:'取消',action:() => {}},secondaryButton:{value:'清空',action:() => this.resetChat()}})
+        })
+      }.width('100%')
+      if (!this.folded) {
+        if (this.chatError) {
+          Text(this.chatError).fontSize(14).fontColor(ink).width('100%')
+        }
+        if (this.waiting) {
+          Column({space:10}) {
+            Text(this.waiting).width('100%').fontSize(15).fontColor(ink)
+            Row({space:8}) {
+              LoadingProgress().width(20).height(20).color(ink)
+              Text('正在结合原文回答…').fontSize(14).fontColor('#606269')
+            }
+          }.padding(16).width('100%').backgroundColor(Color.White).borderRadius(18)
+        }
+        ForEach(this.turns.slice().reverse(),(turn:Turn) => {
+          Column({space:12}) {
+            Row() {
+              Text(turn.question).fontWeight(FontWeight.Medium).fontColor(ink).fontSize(16).lineHeight(23).layoutWeight(1)
+              Button('复制回答').fontSize(12).height(30).fontColor(ink).backgroundColor(pale)
+                .margin({left:8}).onClick(() => { this.copyAnswer(turn.answer) })
+            }.width('100%')
+            Divider().color('#E7E8EC')
+            Text(turn.answer).width('100%').fontSize(15).lineHeight(24).fontColor(ink).copyOption(CopyOptions.LocalDevice)
+          }.padding(16).width('100%').backgroundColor(Color.White).borderRadius(20)
+        },(turn:Turn,i:number) => String(this.turns.length-i) + turn.question)
+      }
+    }
+  }
+
+  @Builder
+  dashboard() {
+    Column({space:16}) {
+      this.heading('灵识')
+      Row({space:11}) {
+        Image($r('app.media.ui_spark')).width(22).height(22)
+        TextInput({text:this.question,placeholder:!this.recent.text ? '识别后可针对原文提问' : this.turns.length ? '继续追问…' : '提问或修改事项…'})
+          .fontSize(15).fontColor(ink).placeholderColor('#61636B').layoutWeight(1).padding(0)
+          .backgroundColor(Color.Transparent).enabled(!!this.recent.text && !this.waiting).maxLength(1000)
+          .enterKeyType(EnterKeyType.Send).onSubmit(() => { this.submitQuestion() })
+          .onFocus(() => { this.composing = true }).onBlur(() => { this.composing = false })
+          .onChange((v:string) => { this.question = v; this.chatError = '' })
+        if (!this.hasKey && this.recent.text) {
+          Button('配置 AI').height(34).fontSize(13).backgroundColor(ink).onClick(() => this.openSettings())
+        } else {
+          Button(this.waiting ? '…' : '↑').width(36).height(36).fontSize(22).fontColor(Color.White).backgroundColor(ink)
+            .accessibilityText('发送问题').enabled(!!this.question.trim() && !this.waiting && !!this.recent.text)
+            .onClick(() => { this.submitQuestion() })
+        }
+      }.height(58).width('100%').padding({left:17,right:17}).borderRadius(23)
+        .backgroundColor('#DEFFFFFF').backdropBlur(18)
+        .border({width:2,color:Color.White})
+        .linearGradient({angle:115,colors:[['#D1D3D9',0],['#FFFFFF',0.21],['#F1F2F4',0.68],['#D5D7DD',1]]})
+        .shadow({radius:12,color:'#16000000',offsetY:4})
+      if (this.recent.text && (this.composing || this.question)) {
+        Column({space:8}) {
+          Row({space:7}) {
+            ForEach(['总结内容','提取关键信息','翻译成中文'],(label:string) => {
+              Button(label).height(32).layoutWeight(1).fontSize(13).fontColor(ink).backgroundColor(Color.White)
+                .onClick(() => { this.question = label; this.chatError = '' })
             })
           }.width('100%')
-          Text(this.message).width('100%').fontSize(14).fontColor(green)
-          if (this.result) {
-            this.selectionPanel()
-          } else if (!this.reading) {
-            Button('重试系统识别').onClick(() => { this.retry(false) })
-            Text('模拟器调试 · 点击下方按钮，将本张截图通过 HDC 发送给本机 Windows 离线识别。').fontSize(14).fontColor(ink)
-            Button('用本机电脑识别').backgroundColor(green).onClick(() => { this.retry(true) })
+          Text('发送将把原文、卡片、摘要、最近 6 轮对话和问题提交给百炼，可能计费。').fontSize(12).lineHeight(17).fontColor('#55575E')
+        }.width('100%')
+      } else {
+      Row({space:10}) {
+        this.shortcut($r('app.media.ui_photo'),'图片识别',0)
+        this.shortcut($r('app.media.ui_lens'),this.active ? '管理闪控球' : '开启闪控球',1)
+      }.width('100%')
+      }
+      Scroll(this.feed) {
+        Column({space:14}) {
+          this.conversation()
+          if (this.failure) { Text('本次记录未能同步到本机存储').fontColor(ink).fontSize(13) }
+          if (this.recent.text) {
+            Row() {
+              Text('最近识别').fontSize(18).fontWeight(FontWeight.Bold).fontColor(ink)
+              Blank()
+              Text(this.stamp()).fontSize(12).fontColor('#606269')
+            }.width('100%')
+            Column({space:12}) {
+              Text(this.recent.text).lineHeight(24).fontSize(16).fontColor(ink).maxLines(this.expanded ? 10000 : 4)
+                .textOverflow({overflow:TextOverflow.Ellipsis}).copyOption(CopyOptions.LocalDevice).width('100%')
+              Divider().color('#19000000')
+              Row({space:14}) {
+                Text(this.expanded ? '收起原文' : '查看原文').fontSize(14).fontColor(ink).onClick(() => { this.expanded = !this.expanded })
+                if (this.preview && this.result && this.recent.text === this.result) {
+                  Text(this.editing ? '结束点选' : '原图点选').fontSize(14).fontColor(ink).onClick(() => { this.editing = !this.editing })
+                }
+                Blank()
+                Text('清除').fontSize(14).fontColor('#606269').onClick(() => this.clearLast())
+              }.width('100%')
+            }.width('100%').padding(18).backgroundColor('#BFFFFFFF').backdropBlur(16)
+              .borderRadius(21).border({width:1,color:Color.White})
+            if (this.editing && this.preview && this.result === this.recent.text) {
+              this.selectionPanel()
+            } else {
+              this.section('智能事项')
+              QuickActions({source:this.recent.text,remember:true,captureAnalysis:this.captureAnalysis})
+            }
+          } else {
+            Column({space:12}) {
+              Image($r('app.media.ui_sheets')).width(176).height(134)
+              Text('从第一次识屏开始').fontSize(21).fontWeight(FontWeight.Bold).fontColor(ink)
+              Text('框选屏幕或导入图片后，最近一次识别的\n文字和智能事项会显示在这里。')
+                .fontSize(14).lineHeight(22).textAlign(TextAlign.Center).fontColor('#606269')
+              Button('体验识别示例').fontSize(15).height(44).padding({left:23,right:23}).backgroundColor(ink)
+                .margin({top:8}).onClick(() => this.pictures())
+            }.width('100%').padding({top:30,bottom:32}).backgroundColor('#9FFFFFFF')
+              .borderRadius(26).border({width:1,color:Color.White})
           }
-          if (!this.result && this.preview) {
-            Image(this.preview).width('100%').height(480).objectFit(ImageFit.Contain)
+          if (this.preview && !this.result) {
+            Text(this.message).fontColor(ink)
+            if (!this.reading) {
+              Button('重试系统识别').backgroundColor(ink).onClick(() => { this.retry(false) })
+              Button('用本机电脑识别').fontColor(ink).backgroundColor(Color.White).onClick(() => { this.retry(true) })
+              Image(this.preview).width('100%').height(280).objectFit(ImageFit.Contain)
+              Button('清除截图').backgroundColor(ink).onClick(() => this.clearPreview())
+            }
           }
+          TodoList()
+        }.width('100%').padding({top:6,bottom:14})
+      }.layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+    }.padding({top:30,left:20,right:20}).width('100%').height('100%')
+  }
+
+  @Builder
+  shortcut(icon:Resource,label:string,i:number) {
+    Row({space:7}) {
+      Image(icon).width(18).height(18)
+      Text(label).fontColor(ink).fontSize(14)
+    }.height(43).layoutWeight(1).justifyContent(FlexAlign.Center).backgroundColor('#CBFFFFFF').borderRadius(22)
+      .onClick(() => {
+        if (i === 0) this.pictures(true)
+        else {
+          this.tab = 1
+          if (!this.active && !this.pending) this.toggle()
         }
+      })
+  }
+
+  private clearLast(): void {
+    this.getUIContext().showAlertDialog({title:'清除最近识别？',message:'将移除本次文字、对话、分析结果和内存中的截图。',
+      primaryButton:{value:'取消',action:() => {}},secondaryButton:{value:'清除',action:() => {
+        this.clearPreview()
+        this.expanded = false
+        this.editing = false
+        writeRecent(this.context(),'')
+      }}})
+  }
+  @Builder
+  controls() {
+    Scroll() {
+      Column({space:14}) {
+        this.heading('闪控组件')
+        Column({space:10}) {
+          Stack() {
+            Image($r('app.media.ui_orb')).width(140).height(140)
+            Row().width(62).height(62).borderRadius(31).backgroundColor(this.active ? '#202126' : '#CCFFFFFF')
+              .shadow({radius:10,color:'#33000000',offsetY:4})
+            Image(this.active ? $r('app.media.ui_lens_active') : $r('app.media.ui_lens')).width(31).height(31)
+          }
+          Text(this.pending ? '处理中…' : this.active ? '闪控球已开启' : '闪控球未开启')
+            .fontSize(19).fontColor(ink).fontWeight(FontWeight.Bold)
+          Text(this.active ? '点球后拖动框选要识别的区域' : '在其他应用中随时截取屏幕文字').fontSize(13).fontColor('#45474D')
+          Button(this.active ? '关闭闪控球' : '开启闪控球').backgroundColor(ink).width('82%').height(45).fontSize(16)
+            .enabled(!this.pending && !this.taking && !this.reading && (this.active || this.supported))
+            .margin({top:6}).onClick(() => { this.toggle() })
+        }.padding({top:13,bottom:22}).width('100%').borderRadius(26).border({width:1,color:Color.White})
+          .linearGradient({angle:127,colors:[['#C3C6CC',0],['#FDFDFE',0.27],['#D8DAE0',0.49],['#EEEFF2',0.75],['#BFC2C8',1]]})
+        if (this.note) { Text(this.note).fontColor(ink).fontSize(14) }
+        this.section('组件偏好')
+        Column({space:8}) {
+          Row() {
+            Text('识屏后自动分析').fontSize(16).fontColor(ink).layoutWeight(1)
+            Toggle({type:ToggleType.Switch,isOn:this.autoAI}).selectedColor(ink).enabled(!this.saving)
+              .onChange((value:boolean) => { this.setAutomatic(value) })
+          }.width('100%')
+          Text('开启后将选区文字发送至百炼，可能计费。需要在「我的」配置 API Key。')
+            .fontSize(13).lineHeight(20).fontColor('#606269')
+        }.width('100%').padding(16).borderRadius(20).backgroundColor(Color.White)
+        this.section('基础授权')
+        this.permissionsPanel()
+        this.section('使用提示')
+        Text('点球后拖动框选，松手即可识别。受保护的页面可能无法截图。\n\n选择「收起留球」以便下次使用。点击右上角 × 并确认会结束服务。系统清理后台后，请重新开启闪控球。')
+          .fontSize(14).fontColor('#51535A').lineHeight(23).width('100%')
+      }.width('100%').padding({top:30,left:20,right:20,bottom:14})
+    }.height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+  }
+
+  private async setAutomatic(value:boolean): Promise<void> {
+    this.saving = true
+    this.autoAI = value
+    try { await saveRecognitionOption(this.context(),autoAnalyze,value) }
+    catch { this.autoAI = !value; this.note = '设置未保存，请重试' }
+    finally { this.saving = false }
+  }
+
+  @Builder
+  permissionsPanel() {
+    Column() {
+      this.line('闪控球',this.supported ? (this.granted ? '已授权' : '未授权') : '设备不支持')
+      Divider().color('#ECEDEF')
+      Row() {
+        Text('屏幕截图').fontSize(15).fontColor(ink).layoutWeight(1)
+        if (this.allowed) { Text('已授权').fontColor(ink).fontSize(16) }
+        else {
+          Button('去授权').fontSize(14).backgroundColor(ink).onClick(async () => {
+            try { await this.manager.requestPermissionsFromUser(this.context(),[capturePermission]); this.refresh() }
+            catch { this.note = '请在系统设置中检查截屏权限' }
+          })
+        }
+      }.height(48).width('100%')
+      Divider().color('#ECEDEF')
+      Row() {
+        Text('原生闪控窗').fontSize(15).fontColor(ink).layoutWeight(1)
+        if (!this.nativeReady || this.nativeOn) {
+          Text(this.nativeOn ? '已授权' : '设备不支持').fontSize(16).fontColor(ink)
+        } else {
+          Button('去授权').backgroundColor(ink).fontSize(14).onClick(() => { this.enableView() })
+        }
+      }.height(48).width('100%')
+      if (this.nativeNote) { Text(this.nativeNote).fontSize(13).fontColor('#606269') }
+    }.padding({left:18,right:18,top:6,bottom:6}).width('100%').backgroundColor(Color.White).borderRadius(20)
+  }
+
+  @Builder
+  setting(icon:Resource,title:string,id:number) {
+    Row({space:13}) {
+      Image(icon).height(21).width(21)
+      Text(title).fontSize(16).fontColor(ink).layoutWeight(1)
+      if (id === 0) { Text('Qwen Plus').fontColor('#64666C').fontSize(13) }
+      Image($r('app.media.ui_right')).height(16).width(16).opacity(0.6)
+        .rotate({angle:this.detail === id ? 90 : 0})
+    }.height(58).width('100%').onClick(() => {
+      if (id === 0) this.openSettings()
+      else if (id === 3) this.pictures()
+      else this.detail = this.detail === id ? -1 : id
+    })
+  }
+
+  @Builder
+  profile() {
+    Scroll() {
+      Column({space:15}) {
+        this.heading('我的')
+        Stack({alignContent:Alignment.Start}) {
+          Row() {
+            Blank()
+            Image($r('app.media.ui_orb')).width(168).height(168).opacity(0.8).translate({x:38,y:22})
+          }.width('100%')
+          Column({space:7}) {
+            Text('灵识').fontWeight(FontWeight.Bold).fontSize(26).fontColor(ink)
+            Text('智能识屏助手').fontSize(14).fontColor('#4B4D54')
+            Text(this.hasKey ? '●  AI 已配置' : '○  本地模式').fontSize(12).fontColor(ink)
+              .backgroundColor('#BFFFFFFF').padding({left:12,right:12,top:6,bottom:6}).borderRadius(16).margin({top:10})
+          }.alignItems(HorizontalAlign.Start).padding(22)
+        }.width('100%').height(158).borderRadius(24).clip(true).border({width:1,color:Color.White})
+          .linearGradient({angle:128,colors:[['#BCBFC6',0],['#FFFFFF',0.34],['#CACDD4',0.71],['#FAFBFD',1]]})
+        this.section('智能服务')
         Column() {
-          this.line('设备支持', this.supported ? '支持' : '不可用')
-          Divider().color('#E5EFEB')
-          this.line('闪控球权限', this.granted ? '已授权' : '未授权')
-          this.line('截屏权限', this.allowed ? '已授权' : '未授权')
-        }.backgroundColor(Color.White).padding(16).borderRadius(20)
-        if (this.note) {
-          Text(this.note).fontColor('#9F4B16').fontSize(15)
-        }
-        Text('点击闪控球后拖动框选，松手只识别选区。也可选择全屏识别。只在内存中保留最近一次图文，不写入相册。')
-          .fontSize(15).lineHeight(24).fontColor('#48655F')
-        TodoList()
-        Button('打开原有选图识别示例').type(ButtonType.Normal).backgroundColor(Color.Transparent)
-          .fontColor(green).onClick(() => { this.getUIContext().getRouter().pushUrl({ url: 'pages/Index' }) })
-      }.width('100%').padding({ top: 52, bottom: 48, left: 22, right: 22 })
-    }.height('100%').backgroundColor('#F3F8F5').align(Alignment.Top)
-      .bindSheet($$this.popup, this.resultPopup(), {height: SheetSize.LARGE, showClose: false, onDisappear: () => { if (!this.popup) this.closePopup() } })
+          this.setting($r('app.media.ui_spark'),'AI 服务与识别偏好',0)
+        }.width('100%').padding({left:17,right:17}).borderRadius(20).backgroundColor(Color.White)
+        this.section('通用')
+        Column() {
+          this.setting($r('app.media.ui_shield'),'权限管理',1)
+          if (this.detail === 1) {
+            this.permissionsPanel()
+            Text('截屏用于获取选区，闪控窗用于在其他应用上方展示结果。撤销授权请前往系统设置。').fontSize(13).lineHeight(21).fontColor('#606269').margin({bottom:12})
+          }
+          Divider().color('#ECEDEF')
+          this.setting($r('app.media.ui_lock'),'隐私与数据',2)
+          if (this.detail === 2) {
+            Text('本机仅自动保留最近一次识别文字和分析结果，截图不写入相册。问答只保留在内存中，新识别会清空对话。手动保存的摘录可在本地记录中单独移除。')
+              .fontSize(14).lineHeight(22).fontColor('#606269')
+            Button('清除最近识别').enabled(!!this.recent.text).fontSize(14).backgroundColor(ink).margin(12).onClick(() => this.clearLast())
+          }
+          Divider().color('#ECEDEF')
+          this.setting($r('app.media.ui_file'),'图片识别与本地记录',3)
+        }.width('100%').padding({left:17,right:17}).borderRadius(20).backgroundColor(Color.White)
+      }.width('100%').padding({top:30,left:20,right:20,bottom:14})
+    }.height('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 }

@@ -17,11 +17,12 @@ struct FloatResult {
   build() {
     Column({space:6}) {
       Row() {
-        Text('识屏结果').fontSize(14).fontWeight(FontWeight.Bold).fontColor('#164A41')
+        Button('收起留球').fontSize(13).height(30).fontColor('#191A1D').backgroundColor('#E7E8EC')
+          .onClick(() => { this.command()?.collapse() })
         Blank()
-        Button('继续识屏').fontSize(13).height(30).backgroundColor('#136655').margin({right:6})
-          .onClick(() => { this.copied = '复制'; this.command()?.continueCapture() })
-        Button(this.copied).fontSize(13).height(30).fontColor('#136655').backgroundColor('#DCEBE5')
+        Text('识屏结果').fontSize(14).fontWeight(FontWeight.Bold).fontColor('#191A1D')
+        Blank()
+        Button(this.copied).fontSize(13).height(30).fontColor('#191A1D').backgroundColor('#E7E8EC')
           .onClick(async () => {
             try {
               await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN,this.text))
@@ -29,14 +30,15 @@ struct FloatResult {
             } catch { this.copied = '重试' }
           })
       }.width('100%')
+      Text('收起后可再次点球识屏，右上角 × 结束服务').fontSize(12).fontColor('#606269')
       Scroll() {
         Column({space:8}) {
           if (this.text) {
             QuickActions({source:this.text, captureAnalysis:this.captureAnalysis ?? undefined, inFloat:true})
-            Text(this.text).width('100%').fontSize(14).fontColor('#48655F')
+            Text(this.text).width('100%').fontSize(14).fontColor('#606269')
           }
         }.width('100%')
       }.layoutWeight(1).align(Alignment.Top)
-    }.width('100%').height('100%').padding({left:12,right:12,top:32,bottom:12}).backgroundColor('#F3F8F5')
+    }.width('100%').height('100%').padding({left:12,right:12,top:32,bottom:12}).backgroundColor('#F3F4F6')
   }
 }

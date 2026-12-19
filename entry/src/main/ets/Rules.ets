@@ -140,6 +140,7 @@ export function timestamp(day: string, clock: string): number {
 }
 
 export class Draft {
+  edited: boolean = false
   title: string = ''
   date: string = ''
   clock: string = ''
@@ -156,8 +157,8 @@ export function localDraft(part: string, now: Date = new Date()): Draft {
   const draft = new Draft()
   draft.quote = part
   const compact = part.replace(/\s/g,'')
-  const activity = compact.match(/散步|走走|闲逛|骑行|看电影|爬山|看展|复习|还书|逛街|游泳|跑步/)
-  const destination = compact.match(/(?:去|前往|到)([\u4e00-\u9fa5]{1,10}?(?:湖|公园|广场|图书馆|博物馆|体育馆|球场|海边|河边))/)
+  const activity = compact.match(/约会|喝咖啡|散步|走走|闲逛|骑行|看电影|爬山|看展|复习|还书|逛街|游泳|跑步/)
+  const destination = compact.match(/(?:去|前往|到)([\u4e00-\u9fa5]{1,10}?(?:湖|公园|购物中心|商场|城|广场|图书馆|博物馆|体育馆|球场|海边|河边))/)
   const title = activity ? (destination ? destination[1] : '') + activity[0] : eventTitle(part)
   draft.title = title === '灵识日程' ? part.trim().slice(0,40) : title
   const place = part.match(/(?:教学楼|实验楼|图书馆|教室)\s*[A-Za-z]?\d{1,4}/)
@@ -199,7 +200,7 @@ export function calendarNotes(draft: Draft): string {
   for (const detail of draft.details) {
     if (!notes.replace(/\s/g,'').includes(detail.replace(/\s/g,''))) lines.push(detail)
   }
-  if (notes) lines.push(notes)
+  if (notes) lines.push(draft.edited ? '修改前的识别原文：' + notes : notes)
   return lines.join('\n')
 }
 
@@ -243,4 +244,55 @@ export function pickupDetails(items: Suggestion[], codes: string[]): string[] {
     }
   }
   return lines
+}
+
+export class TaskCard {
+  draft: Draft
+  actions: Suggestion[] = []
+  pickup: boolean
+  constructor(draft: Draft) {
+    this.draft = draft
+    this.pickup = isPickup(draft.title) || draft.codes.length > 0
+  }
+}
+
+export class CardList {
+  tasks: TaskCard[] = []
+  separate: Suggestion[] = []
+}
+
+// Assign an action only once. Ambiguous contacts remain independently accessible.
+export function groupCards(drafts: Draft[], items: Suggestion[], facts: string[]): CardList {
+  const list = new CardList()
+  list.tasks = drafts.map((d: Draft) => new TaskCard(d))
+  for (const item of items) {
+    if (item.kind !== '取件码' || drafts.some((d: Draft) => d.codes.includes(item.value))) continue
+    const d = new Draft()
+    d.title = '取快递'
+    d.codes = [item.value]
+    d.place = item.label
+    list.tasks.push(new TaskCard(d))
+  }
+  const pickups = list.tasks.filter((t: TaskCard) => t.pickup)
+  for (const item of items) {
+    if (item.kind === '取件码' || item.kind === '日程' || item.kind === '待核对') continue
+    const delivery = item.kind === '手机号' && /驿站|快递|取件|配送|派送|物流/.test(item.label)
+    const candidates = delivery ? pickups : list.tasks.filter((t: TaskCard) => !t.pickup)
+    let matches = candidates.filter((t: TaskCard) => {
+      const quote = t.draft.quote.replace(/\s/g,'')
+      return t.draft.ai && quote.includes(item.value) && (!item.label || quote.includes(item.label))
+    })
+    if (delivery && pickups.length === 1) matches = pickups
+    if (delivery && matches.length !== 1 && item.label.includes('驿站') && item.label !== '驿站') {
+      matches = pickups.filter((t: TaskCard) => items.some((a: Suggestion) =>
+        a.kind === '取件码' && a.label === item.label && t.draft.codes.includes(a.value)))
+    }
+    if (matches.length === 1) matches[0].actions.push(item)
+    else list.separate.push(item)
+  }
+  for (const fact of facts) {
+    if (!list.tasks.some((t: TaskCard) => t.draft.place === fact || t.draft.details.includes(fact)) &&
+      !items.some((a: Suggestion) => a.label === fact)) list.separate.push(new Suggestion('关键信息',fact))
+  }
+  return list
 }

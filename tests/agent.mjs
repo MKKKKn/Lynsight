@@ -2,7 +2,7 @@ import {readFileSync} from 'node:fs'
 import {stripTypeScriptTypes} from 'node:module'
 import assert from 'node:assert/strict'
 const src = name=>readFileSync(new URL('../entry/src/main/ets/'+name+'.ets',import.meta.url),'utf8')
-const {agent,calendarNotes,pickupCodes,suggestions}=await import('data:text/javascript,'+encodeURIComponent(stripTypeScriptTypes(src('Rules')+'\n'+src('Agent').replace(/^import .*$/m,''))))
+const {agent,calendarNotes,pickupCodes,suggestions,groupCards}=await import('data:text/javascript,'+encodeURIComponent(stripTypeScriptTypes(src('Rules')+'\n'+src('Agent').replace(/^import .*$/m,''))))
 let calls=0
 const sample='原定明天上午8点，改到后天下午3点。取件码 8-3-6281'
 const tool={role:'assistant',content:null,tool_calls:[{id:'test',type:'function',function:{name:'inspect_selection',arguments:'{}'}}]}
@@ -79,3 +79,23 @@ assert.match(calendarNotes(delivery.drafts[0]),/菜鸟驿站（海岸城店）/)
 assert.match(calendarNotes(delivery.drafts[0]),/驿站电话：13672048159/)
 assert.doesNotMatch(calendarNotes(delivery.drafts[0]),/李同学|13800123456|虚构/)
 console.log('Station and owner association passed')
+
+const cards=groupCards(delivery.drafts,delivery.items,delivery.facts)
+assert.equal(cards.tasks.length,1)
+assert.deepEqual(cards.tasks[0].actions.map(x=>x.value),['13672048159'])
+assert.deepEqual(cards.separate.map(x=>x.label),['李同学'])
+const localCards=groupCards([],suggestions(stationText),[])
+assert.equal(localCards.tasks[0].draft.place,'菜鸟驿站（海岸城店）')
+assert.deepEqual(localCards.tasks[0].draft.codes,['3915'])
+assert.equal(localCards.tasks[0].actions[0].label,'驿站')
+const ambiguous=groupCards([],suggestions('取件码3915。取件码5888。驿站电话13672048159'),[])
+assert.equal(ambiguous.tasks.length,2)
+assert.equal(ambiguous.separate[0].value,'13672048159')
+const meeting='明天开会，会议链接https://meet.example.com'
+const meetingPlan=await agent(meeting,async body=>JSON.parse(body).tools?tool:{content:JSON.stringify({
+  summary:'开会',choices:[],events:[{title:'开会',quote:meeting}]
+})})
+const meetingCards=groupCards(meetingPlan.drafts,meetingPlan.items,[])
+assert.equal(meetingCards.tasks[0].actions[0].kind,'网址')
+assert.equal(meetingCards.separate.length,0)
+console.log('Task card grouping passed')

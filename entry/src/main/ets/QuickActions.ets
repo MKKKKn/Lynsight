@@ -1,15 +1,17 @@
+import { Recent, writeRecent, readRecent } from './Recent'
 import { analyze, CaptureAnalysis, reason } from './Service'
 import { Plan } from './Agent'
 import { ScheduleCard } from './ScheduleCard'
 import { call } from '@kit.TelephonyKit'
 import { pasteboard } from '@kit.BasicServicesKit'
 import { common } from '@kit.AbilityKit'
-import { suggestions, Suggestion, Draft, schedules, localDraft } from './Rules'
+import { suggestions, Suggestion, Draft, CardList, TaskCard, groupCards, schedules, localDraft } from './Rules'
 
 @Component
 export struct QuickActions {
   @Prop @Watch('resetPlan') source: string
   @Prop @Watch('resetPlan') captureAnalysis: CaptureAnalysis | undefined = undefined
+  @Prop remember: boolean = false
   @Prop inFloat: boolean = false
   @State busy: boolean = false
 
@@ -51,11 +53,16 @@ export struct QuickActions {
     return this.plan.items.length ? this.plan.items : suggestions(this.source)
   }
 
-  private other(): Suggestion[] {
-    const items = this.items().filter((a: Suggestion) =>
-      a.kind !== '日程' && a.kind !== '待核对' && a.kind !== '取件码')
-    for (const fact of this.plan.facts) items.push(new Suggestion('关键信息',fact))
-    return items
+  private cards(): CardList {
+    return groupCards(this.drafts(),this.items(),this.plan.facts)
+  }
+
+  @StorageProp('recentScan') @Watch('syncRecent') latest: Recent = new Recent()
+  private syncRecent(): void {
+    if (this.remember && this.latest.text === this.source && this.latest.plan) {
+      this.plan = this.latest.plan
+      this.feedback = ''
+    }
   }
 
   @State plan: Plan = new Plan()
@@ -75,6 +82,13 @@ export struct QuickActions {
 
   private useCaptureAnalysis(): void {
     const capture = this.captureAnalysis
+    if (this.remember || this.inFloat) {
+      const last = readRecent(this.getUIContext().getHostContext()!)
+      if (last.text === this.source && last.plan) {
+        this.plan = last.plan
+        return
+      }
+    }
     if (capture && capture.source === this.source) this.decide(capture.answer)
   }
 
@@ -87,7 +101,11 @@ export struct QuickActions {
     this.feedback = '正在分析选区并核对本地时间…'
     this.plan = new Plan()
     try {
-      const answer = await (request ?? analyze(this.source))
+      const text = this.source
+      const ctx = this.getUIContext().getHostContext()!
+      const save = this.remember || this.inFloat
+      const answer = await (request ?? analyze(text))
+      if (save && !request) writeRecent(ctx,text,answer)
       if (this.version !== token) return
       this.plan = answer
       this.feedback = ''
@@ -101,15 +119,15 @@ export struct QuickActions {
   @Builder
   card(item: Suggestion) {
         Column({ space: 8 }) {
-          Text(item.label ? item.kind + ' · ' + item.label : item.kind).fontColor('#54716B').fontSize(13)
-          Text(item.value).fontColor('#183D38').fontSize(18).fontWeight(FontWeight.Medium)
+          Text(item.label ? item.kind + ' · ' + item.label : item.kind).fontColor('#606269').fontSize(13)
+          Text(item.value).fontColor('#191A1D').fontSize(18).fontWeight(FontWeight.Medium)
           if (item.kind !== '待核对') {
             Row({ space: 8 }) {
               Button(item.kind === '取件码' ? '复制取件码' : '复制').fontSize(14)
-                .backgroundColor('#DCEBE5').fontColor('#136655').onClick(() => { this.run(item, true) })
+                .backgroundColor('#E7E8EC').fontColor('#191A1D').onClick(() => { this.run(item, true) })
               if (item.kind === '手机号' || item.kind === '网址') {
                 Button(item.kind === '网址' ? '打开网址' : '打开拨号盘')
-                  .fontSize(14).backgroundColor('#136655').onClick(() => { this.run(item, false) })
+                  .fontSize(14).backgroundColor('#191A1D').onClick(() => { this.run(item, false) })
               }
             }
           }
@@ -118,25 +136,22 @@ export struct QuickActions {
 
   build() {
     Column({ space: 10 }) {
-      ForEach(this.items().filter((a: Suggestion) => a.kind === '取件码' &&
-        !this.drafts().some((d: Draft) => d.codes.includes(a.value))), (code: Suggestion) => {
-        this.card(code)
-      }, (code: Suggestion) => code.value + code.label)
-      ForEach(this.other(), (item: Suggestion) => {
+      ForEach(this.cards().tasks, (task: TaskCard) => {
+        ScheduleCard({ initial: task.draft, inFloat: this.inFloat, actions: task.actions,
+          runAction: (item: Suggestion, copy: boolean) => { this.run(item,copy) } })
+      }, (task: TaskCard,i: number) => JSON.stringify(task) + i)
+      ForEach(this.cards().separate, (item: Suggestion) => {
         this.card(item)
       }, (item: Suggestion) => item.kind + item.value + item.label)
-      ForEach(this.drafts(), (draft: Draft) => {
-        ScheduleCard({ initial: draft, inFloat: this.inFloat })
-      }, (draft: Draft,i: number) => JSON.stringify(draft) + i)
-      Button(this.running ? '分析中…' : 'AI 分析选中文字').width('100%').backgroundColor('#136655')
+      Button(this.running ? '分析中…' : this.plan.summary ? '重新分析' : 'AI 分析选中文字').width('100%').backgroundColor('#191A1D')
         .enabled(!this.running && this.source.length <= 3000).onClick(() => { this.decide() })
       Text(this.source.length > 3000 ? '最多分析 3000 字符，请缩小选区。' : '选填密钥 · 点击后将选中文字和时间信息发给百炼，可能计费。')
-        .fontSize(13).fontColor('#48655F')
+        .fontSize(13).fontColor('#606269')
       if (this.feedback) {
-        Text(this.feedback).fontColor('#85561A').fontSize(14)
+        Text(this.feedback).fontColor('#606269').fontSize(14)
       }
       if (this.plan.summary) {
-        Text(this.plan.summary).fontColor('#183D38').lineHeight(24).padding(14).backgroundColor('#DCF3E7').borderRadius(14)
+        Text(this.plan.summary).fontColor('#191A1D').lineHeight(24).padding(14).backgroundColor('#E7E8EC').borderRadius(14)
       }
     }.width('100%').alignItems(HorizontalAlign.Start).enabled(!this.busy)
   }

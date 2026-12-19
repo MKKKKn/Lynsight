@@ -83,6 +83,6 @@ export async function chooseScreen(): Promise<Scan | undefined> {
 }
 
 export interface CaptureCommand {
-  continueCapture: () => void
+  collapse: () => void
   prepareCalendar: () => Promise<void>
 }

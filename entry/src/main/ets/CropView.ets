@@ -49,7 +49,7 @@ export struct CropView {
 
   @Builder
   shade(x: number, y: number, w: number, h: number) {
-    Row().position({x:x,y:y}).width(w).height(h).backgroundColor('#92041218').hitTestBehavior(HitTestMode.None)
+    Row().position({x:x,y:y}).width(w).height(h).backgroundColor('#92000000').hitTestBehavior(HitTestMode.None)
   }
 
   build() {
@@ -62,7 +62,7 @@ export struct CropView {
           this.shade(this.rect.x+this.rect.w,this.rect.y,this.widthVp-this.rect.x-this.rect.w,this.rect.h)
           this.shade(0,this.rect.y+this.rect.h,this.widthVp,this.heightVp-this.rect.y-this.rect.h)
           Row().position({x:this.rect.x,y:this.rect.y}).width(this.rect.w).height(this.rect.h)
-            .border({width:2,color:'#59F4BE'}).hitTestBehavior(HitTestMode.None)
+            .border({width:2,color:'#FFFFFF'}).hitTestBehavior(HitTestMode.None)
         }
         Row().width('100%').height('100%').onTouch((e: TouchEvent) => { this.touch(e) })
       }.width('100%').layoutWeight(1)
@@ -72,12 +72,12 @@ export struct CropView {
           this.dragging = false
         })
       Row({space:8}) {
-        Button('取消').fontSize(14).fontColor(Color.White).backgroundColor('#304942').onClick(this.cancel)
+        Button('取消').fontSize(14).fontColor(Color.White).backgroundColor('#36373B').onClick(this.cancel)
         Text(this.busy ? '裁剪中…' : this.error || this.hint).fontSize(13).fontColor(Color.White)
           .textAlign(TextAlign.Center).layoutWeight(1)
-        Button('全屏识别').fontSize(14).backgroundColor('#ABF2CE').fontColor('#103F33').onClick(() => this.finish())
+        Button('全屏识别').fontSize(14).backgroundColor('#E7E8EC').fontColor('#191A1D').onClick(() => this.finish())
       }.enabled(!this.busy).width('100%').padding({left:12,right:12,top:10,bottom:32})
-    }.width('100%').height('100%').backgroundColor('#0A1D19').padding({top:32})
+    }.width('100%').height('100%').backgroundColor('#191A1D').padding({top:32})
   }
 }
 

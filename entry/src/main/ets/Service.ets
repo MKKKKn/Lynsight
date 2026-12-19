@@ -1,3 +1,4 @@
+import { Turn, followUp } from './Conversation'
 import { asset } from '@kit.AssetStoreKit'
 import { util } from '@kit.ArkTS'
 import { http } from '@kit.NetworkKit'
@@ -63,6 +64,12 @@ export async function analyze(text: string): Promise<Plan> {
   return agent(text, (body: string) => send(key, body))
 }
 
+export async function askRecent(source: string, captured: number, summary: string, turns: Turn[], question: string, cards: string): Promise<string> {
+  const key = await readKey()
+  if (!key) throw new Error('missing')
+  return followUp(source,captured,summary,turns,question,(body: string) => send(key,body),cards)
+}
+
 export async function testKey(input: string): Promise<void> {
   const key = input || await readKey()
   if (!key) throw new Error('missing')
@@ -72,7 +79,10 @@ export async function testKey(input: string): Promise<void> {
 
 export function reason(e: Error): string {
   switch (e.message) {
-    case 'missing': return '尚未配置密钥，请到首页「设置」填写。'
+    case 'unclear': return '没有执行操作。请说明要修改的事项、具体时间和需要执行的动作。'
+    case 'long': return '识别内容超过 12000 字或问题超过 1000 字，请缩小选区或精简提问。'
+    case 'noAnswer': return '未收到文字回复，请重试。'
+    case 'missing': return '尚未配置密钥，请到「我的」里的 AI 服务配置填写。'
     case '401':
     case '403': return '鉴权失败，请核对北京地域的 API Key 和模型权限。'
     case '429': return '服务限流或额度不足，请稍后重试。'

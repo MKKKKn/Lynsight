@@ -76,44 +76,44 @@ struct Settings {
   build() {
     Scroll() {
       Column({ space: 18 }) {
-        Button('‹ 返回').onClick(() => this.getUIContext().getRouter().back()).backgroundColor('#DCEBE5').fontColor('#136655')
-        Text('设置').fontSize(28).fontWeight(FontWeight.Bold).fontColor('#183D38')
-        Column({ space: 12 }) {
-          Text('识屏').fontWeight(FontWeight.Bold).fontSize(18)
-          Row() {
-            Text('优先使用电脑 OCR').layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.computerFirst }).selectedColor('#136655')
-              .onChange((enabled: boolean) => { this.updateOption(preferComputer, enabled) })
-          }.width('100%')
-          Text('请先在 Windows 启动 tools/StartOCR.cmd 并保持 HDC 调试连接。识屏图片通过 HDC 交给本机离线识别。电脑识别失败或没有文字时会尝试鸿蒙 OCR。')
-            .fontSize(14).fontColor('#48655F').lineHeight(21)
-          Row() {
-            Text('识屏成功后自动 AI 分析').layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.automaticAI }).selectedColor('#136655')
-              .onChange((enabled: boolean) => { this.updateOption(autoAnalyze, enabled) })
-          }.width('100%')
-          Text('需要已保存的 API Key。每次识屏成功会将框选范围内的文字发给百炼。选择全屏时会发送全屏文字。最多 3000 字符，每次分析最多发起两次模型请求，可能计费。')
-            .fontSize(14).fontColor('#48655F').lineHeight(21)
-        }.width('100%').alignItems(HorizontalAlign.Start).padding(18).backgroundColor(Color.White).borderRadius(20)
-        Text(this.saved ? '● 已保存密钥' : '○ 本地模式 · 无需密钥').fontColor('#136655')
+        Button('‹ 返回').onClick(() => this.getUIContext().getRouter().back()).backgroundColor('#E7E8EC').fontColor('#191A1D')
+        Text('AI 服务与识别偏好').fontSize(28).fontWeight(FontWeight.Bold).fontColor('#191A1D')
+        Text(this.saved ? '● 已保存密钥' : '○ 本地模式 · 无需密钥').fontColor('#191A1D')
         Column({ space: 16 }) {
           Text('阿里云百炼 · 北京地域').fontWeight(FontWeight.Bold).fontSize(18)
-          Text('qwen-plus   /   dashscope.aliyuncs.com').fontSize(14).fontColor('#48655F')
+          Text('qwen-plus   /   dashscope.aliyuncs.com').fontSize(14).fontColor('#606269')
           TextInput({ text: this.draft, placeholder: this.saved ? '输入新 API Key 可替换' : 'API Key（选填）' })
             .type(InputType.Password).enableAutoFill(false).onChange((v: string) => { this.draft = v; this.note = '' })
           Row({ space: 10 }) {
-            Button('测试连接').layoutWeight(1).enabled(this.saved || !!this.draft.trim()).backgroundColor('#DCEBE5')
-              .fontColor('#136655').onClick(() => { this.apply('test') })
-            Button('保存密钥').layoutWeight(1).enabled(!!this.draft.trim()).backgroundColor('#136655').onClick(() => { this.apply('save') })
+            Button('测试连接').layoutWeight(1).enabled(this.saved || !!this.draft.trim()).backgroundColor('#E7E8EC')
+              .fontColor('#191A1D').onClick(() => { this.apply('test') })
+            Button('保存密钥').layoutWeight(1).enabled(!!this.draft.trim()).backgroundColor('#191A1D').onClick(() => { this.apply('save') })
           }
           if (this.saved) {
-            Button('移除已存密钥').backgroundColor('#FFF1EB').fontColor('#924C38').onClick(() => { this.apply('delete') })
+            Button('移除已存密钥').backgroundColor('#E7E8EC').fontColor('#606269').onClick(() => { this.apply('delete') })
           }
         }.width('100%').alignItems(HorizontalAlign.Start).padding(18).backgroundColor(Color.White).borderRadius(20)
-        Text(this.note).fontColor('#136655')
+        Text(this.note).fontColor('#191A1D')
         Text('密钥存入鸿蒙安全存储。保存不会联网。测试连接会发送一条测试消息。AI 分析会发送所选文字、本地时间和规则候选，不发送图片。每次分析最多两次模型请求，可能产生费用。')
-          .fontColor('#48655F').fontSize(15).lineHeight(25)
-      }.padding({ top: 52, left: 20, right: 20, bottom: 48 }).alignItems(HorizontalAlign.Start).width('100%').enabled(!this.busy)
-    }.height('100%').backgroundColor('#F3F8F5').align(Alignment.Top)
+          .fontColor('#606269').fontSize(15).lineHeight(25)
+        Column({ space: 12 }) {
+          Text('识别偏好').fontWeight(FontWeight.Bold).fontSize(18)
+          Row() {
+            Text('优先使用电脑 OCR').layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.computerFirst }).selectedColor('#191A1D')
+              .onChange((enabled: boolean) => { this.updateOption(preferComputer, enabled) })
+          }.width('100%')
+          Text('请先在 Windows 启动 tools/StartOCR.cmd 并保持 HDC 调试连接。识屏图片通过 HDC 交给本机离线识别。电脑识别失败或没有文字时会尝试鸿蒙 OCR。')
+            .fontSize(14).fontColor('#606269').lineHeight(21)
+          Row() {
+            Text('识屏成功后自动 AI 分析').layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.automaticAI }).selectedColor('#191A1D')
+              .onChange((enabled: boolean) => { this.updateOption(autoAnalyze, enabled) })
+          }.width('100%')
+          Text('需要已保存的 API Key。每次识屏成功会将框选范围内的文字发给百炼。选择全屏时会发送全屏文字。最多 3000 字符，每次分析最多发起两次模型请求，可能计费。')
+            .fontSize(14).fontColor('#606269').lineHeight(21)
+        }.width('100%').alignItems(HorizontalAlign.Start).padding(18).backgroundColor(Color.White).borderRadius(20)
+      }.padding({ top: 28, left: 20, right: 20, bottom: 48 }).alignItems(HorizontalAlign.Start).width('100%').enabled(!this.busy)
+    }.height('100%').backgroundColor('#F3F4F6').align(Alignment.Top)
   }
 }
