@@ -81,3 +81,8 @@ export async function chooseScreen(): Promise<Scan | undefined> {
     fileIo.closeSync(file)
   }
 }
+
+export interface CaptureCommand {
+  continueCapture: () => void
+  prepareCalendar: () => Promise<void>
+}

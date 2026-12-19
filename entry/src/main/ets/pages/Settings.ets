@@ -1,3 +1,5 @@
+import { common } from '@kit.AbilityKit'
+import { autoAnalyze, preferComputer, recognitionOption, saveRecognitionOption } from '../RecognitionSettings'
 import { configured, saveKey, removeKey, testKey, reason } from '../Service'
 
 @Entry
@@ -8,7 +10,36 @@ struct Settings {
   @State busy: boolean = false
   @State note: string = ''
 
+  @State computerFirst: boolean = false
+  @State automaticAI: boolean = false
+
+  private context(): common.Context {
+    return this.getUIContext().getHostContext() as common.Context
+  }
+
+  private async updateOption(key: string, enabled: boolean): Promise<void> {
+    if (key === preferComputer) this.computerFirst = enabled
+    else this.automaticAI = enabled
+    this.busy = true
+    try {
+      await saveRecognitionOption(this.context(), key, enabled)
+      this.note = ''
+    } catch {
+      if (key === preferComputer) this.computerFirst = !enabled
+      else this.automaticAI = !enabled
+      this.note = '无法保存识屏设置，请重试。'
+    } finally {
+      this.busy = false
+    }
+  }
+
   aboutToAppear(): void {
+    try {
+      this.computerFirst = recognitionOption(this.context(), preferComputer)
+      this.automaticAI = recognitionOption(this.context(), autoAnalyze)
+    } catch {
+      this.note = '无法读取识屏设置。'
+    }
     configured().then((exists: boolean) => { this.saved = exists })
       .catch(() => { this.note = '安全存储不可用，仍可使用本地模式。' })
   }
@@ -26,7 +57,7 @@ struct Settings {
       if (op === 'delete') {
         await removeKey()
         this.saved = false
-        this.note = '已移除密钥，当前仅使用本地规则。'
+        this.note = '已移除密钥，AI 分析需要重新配置密钥。'
       } else if (op === 'test') {
         await testKey(key)
         this.note = key ? '连接成功。请点击保存以使用此密钥。' : '已保存的密钥连接成功。'
@@ -34,7 +65,7 @@ struct Settings {
       } else {
         await saveKey(key)
         this.saved = true
-        this.note = '已保存。选中文字后点击 AI 分析即可使用。'
+        this.note = '已保存 API Key。'
       }
       this.draft = ''
     } catch (e) {
@@ -46,7 +77,24 @@ struct Settings {
     Scroll() {
       Column({ space: 18 }) {
         Button('‹ 返回').onClick(() => this.getUIContext().getRouter().back()).backgroundColor('#DCEBE5').fontColor('#136655')
-        Text('AI 服务设置').fontSize(28).fontWeight(FontWeight.Bold).fontColor('#183D38')
+        Text('设置').fontSize(28).fontWeight(FontWeight.Bold).fontColor('#183D38')
+        Column({ space: 12 }) {
+          Text('识屏').fontWeight(FontWeight.Bold).fontSize(18)
+          Row() {
+            Text('优先使用电脑 OCR').layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.computerFirst }).selectedColor('#136655')
+              .onChange((enabled: boolean) => { this.updateOption(preferComputer, enabled) })
+          }.width('100%')
+          Text('请先在 Windows 启动 tools/StartOCR.cmd 并保持 HDC 调试连接。识屏图片通过 HDC 交给本机离线识别。电脑识别失败或没有文字时会尝试鸿蒙 OCR。')
+            .fontSize(14).fontColor('#48655F').lineHeight(21)
+          Row() {
+            Text('识屏成功后自动 AI 分析').layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.automaticAI }).selectedColor('#136655')
+              .onChange((enabled: boolean) => { this.updateOption(autoAnalyze, enabled) })
+          }.width('100%')
+          Text('需要已保存的 API Key。每次识屏成功会将框选范围内的文字发给百炼。选择全屏时会发送全屏文字。最多 3000 字符，每次分析最多发起两次模型请求，可能计费。')
+            .fontSize(14).fontColor('#48655F').lineHeight(21)
+        }.width('100%').alignItems(HorizontalAlign.Start).padding(18).backgroundColor(Color.White).borderRadius(20)
         Text(this.saved ? '● 已保存密钥' : '○ 本地模式 · 无需密钥').fontColor('#136655')
         Column({ space: 16 }) {
           Text('阿里云百炼 · 北京地域').fontWeight(FontWeight.Bold).fontSize(18)

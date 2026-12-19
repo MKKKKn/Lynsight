@@ -1,4 +1,5 @@
 {"string":[
+  {"name":"float_reason","value":"在其他应用上方显示你框选的识别结果和快捷操作。"},
   {"name":"ball_reason","value":"用于切换应用后显示灵识闪控球并响应点击。"},
   {"name":"capture_reason","value":"仅在你点击闪控球时截取当前屏幕，供你在灵识中预览。"}
 ]}

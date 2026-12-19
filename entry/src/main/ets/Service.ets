@@ -72,7 +72,7 @@ export async function testKey(input: string): Promise<void> {
 
 export function reason(e: Error): string {
   switch (e.message) {
-    case 'missing': return '尚未配置密钥，请到首页「AI 设置」填写。'
+    case 'missing': return '尚未配置密钥，请到首页「设置」填写。'
     case '401':
     case '403': return '鉴权失败，请核对北京地域的 API Key 和模型权限。'
     case '429': return '服务限流或额度不足，请稍后重试。'
@@ -82,3 +82,15 @@ export function reason(e: Error): string {
   }
 }
 
+
+export class CaptureAnalysis {
+  readonly answer: Promise<Plan>
+
+  readonly source: string
+
+  constructor(source: string) {
+    this.source = source
+    this.answer = analyze(source)
+    this.answer.catch(() => {})
+  }
+}

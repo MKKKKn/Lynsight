@@ -1,4 +1,5 @@
 export class Suggestion {
+  label: string = ''
   kind: string
   value: string
   time: number
@@ -90,20 +91,35 @@ export function suggestions(input: string, now: Date = new Date()): Suggestion[]
     rest = rest.replace(raw, ' ')
     if (!items.some((a: Suggestion) => a.value === url)) items.push(new Suggestion('网址',url))
   }
-  const codes = rest.match(/(?:取件码|取货码|提货码|取包码)[ ：:为]*\d{4,8}(?!\d)|\b\d{1,3} *[-－—一] *\d{1,3} *[-－—一] *\d{4,6}\b/g) || []
-  for (const raw of codes) {
-    const code = raw.replace(/[^0-9－—一-]/g,'').replace(/[－—一]/g,'-')
-    if (!items.some((a: Suggestion) => a.value === code)) items.push(new Suggestion('取件码',code))
+  for (const code of pickupCodes(rest)) items.push(new Suggestion('取件码',code))
+  const emails = rest.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) || []
+  for (const email of emails) {
+    rest = rest.replace(email,' ')
+    if (!items.some((a: Suggestion) => a.value === email)) items.push(new Suggestion('邮箱',email))
   }
-  const phones = rest.match(/\b1[3-9]\d[ -]?\d{4}[ -]?\d{4}\b/g) || []
+  const phones = rest.match(/(?:\+86[\s-]*)?\b1[\s－-]*[3-9](?:[\s－-]*\d){9}\b/g) || []
   for (const raw of phones) {
-    const phone = raw.replace(/[ -]/g,'')
+    const phone = raw.replace(/[\s－-]/g,'').replace(/^\+86/,'')
     if (!items.some((a: Suggestion) => a.value === phone)) items.push(new Suggestion('手机号',phone))
   }
+  annotateItems(rest,items)
   const event = eventTime(rest,now)
   if (event) items.push(event)
   return items
 }
+// Two-part codes need an explicit pickup label: a bare range may be a date or a room.
+export function pickupCodes(input: string): string[] {
+  const text = input.replace(/[０-９]/g, (c: string) => String.fromCharCode(c.charCodeAt(0)-65248))
+    .replace(/https?:\/\/\S+/gi,' ')
+  const matches = text.match(/(?:取\s*[件货包]|提\s*货)\s*码[\s：:为是]*(?:\d{1,3}[ \t]*[-－—–一][ \t]*\d{1,3}[ \t]*[-－—–一][ \t]*\d{3,6}|\d{1,3}[ \t]*[-－—–一][ \t]*\d{2,6}|\d{4,8})(?!\d|[ \t]*[-－—–一][ \t]*\d)|\b\d{1,3} *[-－—–一] *\d{1,3} *[-－—–一] *\d{4,6}\b/g) || []
+  const codes: string[] = []
+  for (const raw of matches) {
+    const code = raw.replace(/[^0-9－—–一-]/g,'').replace(/[－—–一]/g,'-')
+    if (!codes.includes(code)) codes.push(code)
+  }
+  return codes
+}
+
 export function eventNotes(input: string): string {
   return input.split(/[-。；;]?\n|[。；;]/).filter((line: string) =>
     !/取件码|取货码|提货码|验证码|\b\d{1,3} *[-－—一] *\d{1,3} *[-－—一] *\d{4,6}\b/.test(line)
@@ -132,17 +148,24 @@ export class Draft {
   quote: string = ''
   warning: string = ''
   ai: boolean = false
+  codes: string[] = []
+  details: string[] = []
 }
 
 export function localDraft(part: string, now: Date = new Date()): Draft {
   const draft = new Draft()
   draft.quote = part
   const compact = part.replace(/\s/g,'')
-  const activity = compact.match(/散步|骑行|看电影|爬山|看展|复习|还书|逛街|游泳|跑步/)
+  const activity = compact.match(/散步|走走|闲逛|骑行|看电影|爬山|看展|复习|还书|逛街|游泳|跑步/)
   const destination = compact.match(/(?:去|前往|到)([\u4e00-\u9fa5]{1,10}?(?:湖|公园|广场|图书馆|博物馆|体育馆|球场|海边|河边))/)
   const title = activity ? (destination ? destination[1] : '') + activity[0] : eventTitle(part)
   draft.title = title === '灵识日程' ? part.trim().slice(0,40) : title
   const place = part.match(/(?:教学楼|实验楼|图书馆|教室)\s*[A-Za-z]?\d{1,4}/)
+  if (isPickup(title) || (title === '灵识日程' && /[拿取领]快递/.test(compact) && !/走走|闲逛/.test(compact))) {
+    draft.title = '取快递'
+    draft.codes = pickupCodes(part)
+    draft.details = pickupDetails(suggestions(part),draft.codes)
+  }
   draft.place = place ? place[0] : destination ? destination[1] : ''
   const period = part.match(/早上|上午|中午|下午|晚上|凌晨/)
   draft.period = period ? period[0] : ''
@@ -164,3 +187,60 @@ export function schedules(text: string, now: Date = new Date()): Draft[] {
   return []
 }
 
+
+export function isPickup(title: string): boolean {
+  return /(?:取|拿|领|收).{0,4}(快递|包裹)|取件|取货|提货/.test(title)
+}
+
+export function calendarNotes(draft: Draft): string {
+  const notes = eventNotes(draft.quote)
+  const lines: string[] = []
+  if (draft.codes.length) lines.push('取件码：' + draft.codes.join('、'))
+  for (const detail of draft.details) {
+    if (!notes.replace(/\s/g,'').includes(detail.replace(/\s/g,''))) lines.push(detail)
+  }
+  if (notes) lines.push(notes)
+  return lines.join('\n')
+}
+
+function annotateItems(text: string, items: Suggestion[]): void {
+  const compact = text.replace(/\s/g,'').replace(/[－—–]/g,'-')
+  for (const item of items) {
+    if (item.kind === '手机号') {
+      const digits = compact.replace(/(\d)-(?=\d)/g,'$1')
+      const pos = digits.indexOf(item.value)
+      if (pos < 0) continue
+      const before = digits.slice(0,pos).replace(/(?:\+86)?$/,'')
+      const owner = before.match(/(?:^|[，,。；;！、：:】]|联系人|请联系|联系|致电)([\u4e00-\u9fffA-Za-z]{1,20}?)的?(?:联系电话|电话号码|手机号码|手机号|电话|手机|热线|联系方式)(?:是|为)?[：:]?$/)
+      const named = before.match(/(?:联系人[：:]?|请联系|联系|致电)([\u4e00-\u9fffA-Za-z]{2,10})[：:]?$/)
+      const after = digits.slice(pos+item.value.length).match(/^[（(]([\u4e00-\u9fffA-Za-z]{2,12})[）)]/)
+      const name = owner ? owner[1] : named ? named[1] : after ? after[1] : ''
+      if (!/^(?:联系|联系电话|电话|手机|请|拨打|请拨打|号码|我的|是)$/.test(name)) item.label = name
+    } else if (item.kind === '取件码') {
+      const regions = compact.split(/[。；;！？]/).filter((part: string) => pickupCodes(part).includes(item.value))
+      if (regions.length !== 1) continue
+      const names: string[] = []
+      for (const clause of regions[0].split(/[，,：:【】]/)) {
+        const place = clause.split(/(?:已送达|已到达|已放至|已存放在|已到|已放在|前往|送至|去|在|到)/).pop() || ''
+        const station = place.match(/^([\u4e00-\u9fffA-Za-z0-9·-]{1,25}驿站(?:[（(][^()（）]{1,24}[）)]|[\u4e00-\u9fffA-Za-z0-9·-]{1,18}店)?)/)
+        if (station && !names.includes(station[1])) names.push(station[1])
+      }
+      if (names.length === 1) item.label = names[0]
+    }
+  }
+}
+
+export function pickupDetails(items: Suggestion[], codes: string[]): string[] {
+  const lines: string[] = []
+  for (const item of items) {
+    if (!item.label) continue
+    if (item.kind === '取件码' && codes.includes(item.value)) {
+      const line = (codes.length > 1 ? item.value + ' · ' : '') + '取件地点：' + item.label
+      if (!lines.includes(line)) lines.push(line)
+    }
+    if (item.kind === '手机号' && /驿站|快递|取件|配送|派送|物流/.test(item.label)) {
+      lines.push(item.label + '电话：' + item.value)
+    }
+  }
+  return lines
+}

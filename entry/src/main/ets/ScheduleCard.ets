@@ -1,7 +1,9 @@
+import { pasteboard } from '@kit.BasicServicesKit'
+import { CaptureCommand } from './Scan'
 import { calendarManager } from '@kit.CalendarKit'
 import { common } from '@kit.AbilityKit'
 import { preferences } from '@kit.ArkData'
-import { Draft, dateText, eventNotes, timestamp } from './Rules'
+import { Draft, dateText, calendarNotes, timestamp } from './Rules'
 
 const green = '#136655'
 const pale = '#DCEBE5'
@@ -47,6 +49,7 @@ export struct TodoList {
 @Component
 export struct ScheduleCard {
   initial: Draft = new Draft()
+  @Prop inFloat: boolean = false
   @State busy: boolean = false
   @State note: string = ''
 
@@ -67,7 +70,12 @@ export struct ScheduleCard {
       const event: calendarManager.Event = {
         type: calendarManager.EventType.NORMAL, title: d.title, startTime: start,
         endTime: allDay ? start + 86400000 - 1 : start + 3600000, isAllDay: allDay,
-        description: eventNotes(d.quote), location: { location: d.place }
+        description: calendarNotes(d), location: { location: d.place }
+      }
+      if (this.inFloat) {
+        const command = LocalStorage.getShared()?.get<CaptureCommand>('floatCapture')
+        if (!command) throw new Error('闪控窗未就绪')
+        await command.prepareCalendar()
       }
       const id = await calendarManager.getCalendarManager(ctx).editEvent(event)
       this.note = id > 0 ? '已保存到系统日历' : '未保存日程'
@@ -79,6 +87,20 @@ export struct ScheduleCard {
   build() {
     Column({space:10}) {
       Text(this.initial.title).fontSize(20).fontWeight(FontWeight.Bold).fontColor('#183D38')
+      ForEach(this.initial.codes, (code: string) => {
+        Row({space:8}) {
+          Text('取件码  ' + code).fontSize(18).fontWeight(FontWeight.Bold).fontColor(green).layoutWeight(1)
+          Button('复制').fontSize(14).backgroundColor(pale).fontColor(green).onClick(async () => {
+            try {
+              await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN,code))
+              this.note = '取件码已复制'
+            } catch { this.note = '复制失败，请重试' }
+          })
+        }.width('100%')
+      }, (code: string) => code)
+      ForEach(this.initial.details, (detail: string) => {
+        Text(detail).fontSize(16).fontColor(green).copyOption(CopyOptions.LocalDevice)
+      }, (detail: string) => detail)
       Text((this.initial.date || '日期未定（暂选今天）') + '  ·  ' +
         (this.initial.clock || (this.initial.period ? this.initial.period + '，暂设全天' : '全天')))
         .fontSize(16).fontColor(green)
