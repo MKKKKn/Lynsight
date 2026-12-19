@@ -158,7 +158,7 @@ export function localDraft(part: string, now: Date = new Date()): Draft {
   draft.quote = part
   const compact = part.replace(/\s/g,'')
   const activity = compact.match(/约会|喝咖啡|散步|走走|闲逛|骑行|看电影|爬山|看展|复习|还书|逛街|游泳|跑步/)
-  const destination = compact.match(/(?:去|前往|到)([\u4e00-\u9fa5]{1,10}?(?:湖|公园|购物中心|商场|城|广场|图书馆|博物馆|体育馆|球场|海边|河边))/)
+  const destination = compact.match(/(?:去|前往|到)([\u4e00-\u9fa5]{0,10}?(?:湖|公园|购物中心|商场|城|广场|图书馆|博物馆|体育馆|球场|海边|河边))/)
   const title = activity ? (destination ? destination[1] : '') + activity[0] : eventTitle(part)
   draft.title = title === '灵识日程' ? part.trim().slice(0,40) : title
   const place = part.match(/(?:教学楼|实验楼|图书馆|教室)\s*[A-Za-z]?\d{1,4}/)

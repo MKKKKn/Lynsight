@@ -58,10 +58,10 @@ async function send(key: string, body: string): Promise<Message> {
   }
 }
 
-export async function analyze(text: string): Promise<Plan> {
+export async function analyze(text: string, captured: number = 0): Promise<Plan> {
   const key = await readKey()
   if (!key) throw new Error('missing')
-  return agent(text, (body: string) => send(key, body))
+  return agent(text, (body: string) => send(key, body),captured ? new Date(captured) : new Date())
 }
 
 export async function askRecent(source: string, captured: number, summary: string, turns: Turn[], question: string, cards: string): Promise<string> {

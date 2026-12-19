@@ -1,7 +1,8 @@
+import { OcrPreview } from '../OcrPreview'
 import { currentPlan, applyReply } from '../CardCommand'
 import { Turn } from '../Conversation'
 import { askRecent, reason } from '../Service'
-import { Recent, readRecent, writeRecent } from '../Recent'
+import { Recent, loadHistory, recordTitle, writeRecent, updateRecord, deleteRecord } from '../Recent'
 import { configured } from '../Service'
 import { saveRecognitionOption } from '../RecognitionSettings'
 import { autoAnalyze, preferComputer, recognitionOption } from '../RecognitionSettings'
@@ -35,7 +36,9 @@ struct Ball {
   @State hasKey: boolean = false
   @State autoAI: boolean = false
   @State saving: boolean = false
-  @StorageLink('recentScan') @Watch('scanChanged') recent: Recent = new Recent()
+  @StorageLink('scanHistory') @Watch('syncHistory') records: Recent[] = []
+  @State recent: Recent = new Recent()
+  @State previewId: number = 0
   @StorageLink('recentFailure') failure: boolean = false
   @State original: image.PixelMap | undefined = undefined
   @State cropError: string = ''
@@ -80,7 +83,7 @@ struct Ball {
   }
 
   aboutToAppear(): void {
-    this.recent = readRecent(this.context())
+    this.records = loadHistory(this.context())
     this.refresh()
     try {
       this.nativeReady = deviceInfo.sdkApiVersion >= 26 && floatView.isFloatViewEnabled()
@@ -241,7 +244,7 @@ struct Ball {
       this.tab = 0
       this.editing = false
       this.expanded = false
-      this.captureAnalysis = undefined
+      if (this.records.length) this.openRecord(this.records[0])
     }
     this.refresh()
     try {
@@ -271,7 +274,30 @@ struct Ball {
     console.error('LingShi: ' + this.note)
   }
 
+  private ballIcon?: image.PixelMap
+
+  private async loadBallIcon(): Promise<void> {
+    if (this.ballIcon) return
+    try {
+      const data = await this.context().resourceManager.getMediaContent($r('app.media.icon').id)
+      const source = image.createImageSource(data.buffer as ArrayBuffer)
+      try {
+        this.ballIcon = await source.createPixelMap({ desiredSize: { width: 128, height: 128 } })
+      } finally {
+        await source.release()
+      }
+    } catch (e) {
+      console.warn('LingShi icon decode failed ' + (e as BusinessError).code)
+    }
+  }
+
   private params(): floatingBall.FloatingBallParams {
+    if (this.ballIcon) {
+      return {
+        template: floatingBall.FloatingBallTemplate.EMPHATIC,
+        icon: this.ballIcon, title: '灵识', content: this.status
+      }
+    }
     return {
       template: floatingBall.FloatingBallTemplate.NORMAL,
       title: '灵识',
@@ -475,16 +501,15 @@ struct Ball {
   private prepareResult(): void {
     this.picked = this.boxes.map((row: Region, index: number) => index)
     this.tab = 0
-    this.editing = false
-    this.expanded = false
-    writeRecent(this.context(),this.result)
+    this.leaveRecord()
+    this.previewId = writeRecent(this.context(),this.result)
     if (!this.optionEnabled(autoAnalyze)) return
     const source = this.selection()
     if (source && source.length <= 3000 && this.captureAnalysis?.source !== source) {
       this.captureAnalysis = new CaptureAnalysis(source)
       const ctx = this.context()
-      const text = this.result
-      this.captureAnalysis.answer.then((plan) => { writeRecent(ctx,text,plan) }).catch(() => {})
+      const id = this.previewId
+      this.captureAnalysis.answer.then((plan) => { updateRecord(ctx,id,plan) }).catch(() => {})
     }
   }
 
@@ -500,6 +525,7 @@ struct Ball {
   resultPopup() {
     Column({space:12}) {
       Row() {
+        Image($r('app.media.icon')).width(26).height(26).margin({right:8})
         Text('灵识 · 识屏结果').fontSize(20).fontWeight(FontWeight.Bold).fontColor(ink)
         Blank()
         Button(this.returnBack ? '返回原应用' : '关闭').backgroundColor(pale).fontColor(graphite)
@@ -516,9 +542,9 @@ struct Ball {
             Button('重试鸿蒙识别').fontColor(graphite).backgroundColor(pale).onClick(() => { this.retry(false) })
           }
           if (this.result && !this.reading) {
-            QuickActions({source:this.selection(), remember:true, captureAnalysis:this.captureAnalysis})
+            QuickActions({source:this.selection(), recordTime:this.previewId, analysisFirst:true, remember:true, captureAnalysis:this.captureAnalysis})
             Button('复制全文').backgroundColor(graphite).onClick(() => { this.copyResult(true) })
-            Text(this.result).width('100%').fontSize(15).fontColor(ink)
+            OcrPreview({content:this.result})
           }
         }.width('100%').padding({ bottom:32 })
       }.layoutWeight(1).align(Alignment.Top)
@@ -553,6 +579,10 @@ struct Ball {
   onBackPress(): boolean {
     if (!this.original && this.tab !== 0) {
       this.tab = 0
+      return true
+    }
+    if (!this.original && this.recent.time) {
+      this.leaveRecord()
       return true
     }
     if (!this.original) return false
@@ -698,6 +728,7 @@ struct Ball {
         })
         this.ctrl = controller
       }
+      await this.loadBallIcon()
       this.count = 0
       this.status = '点击识屏'
       this.clearPreview()
@@ -725,6 +756,8 @@ struct Ball {
     } catch (e) { console.error((e as BusinessError).message) }
     if (!view && this.active) c.stopFloatingBall().catch((e: BusinessError) => console.error(e.message))
     this.ctrl = undefined
+    this.ballIcon?.release().catch(() => {})
+    this.ballIcon = undefined
   }
 
   @Builder
@@ -758,7 +791,11 @@ struct Ball {
     Stack({alignContent:Alignment.Bottom}) {
       Column() {
         if (this.tab === 0) {
-          this.dashboard()
+          if (this.recent.time) {
+            this.dashboard()
+          } else {
+            this.historyPage()
+          }
         } else if (this.tab === 1) {
           this.controls()
         } else {
@@ -788,7 +825,9 @@ struct Ball {
       Text(label).fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.tab === i ? Color.White : '#575960')
     }.height(52).layoutWeight(1).justifyContent(FlexAlign.Center).borderRadius(27)
       .backgroundColor(this.tab === i ? ink : Color.Transparent)
-      .onClick(() => { this.tab = i; this.refresh() })
+      .onClick(() => { if (i === 0 && this.tab === 0) this.leaveRecord()
+        this.tab = i
+        this.refresh() })
   }
 
   @Builder
@@ -817,8 +856,8 @@ struct Ball {
     this.getUIContext().getRouter().pushUrl({url:'pages/Index',params:{pick:pick}})
   }
 
-  private stamp(): string {
-    const d = new Date(this.recent.time)
+  private stamp(time: number): string {
+    const d = new Date(time)
     return (d.getMonth()+1) + '月' + d.getDate() + '日  ' + String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0')
   }
 
@@ -829,13 +868,29 @@ struct Ball {
   @State folded: boolean = false
   @State composing: boolean = false
   private chatEpoch: number = 0
-  private chatTime: number = 0
   private feed: Scroller = new Scroller()
 
-  private scanChanged(): void {
-    if (this.chatTime === this.recent.time) return
-    this.chatTime = this.recent.time
+  private syncHistory(): void {
+    if (!this.recent.time) return
+    const row = this.records.find((item: Recent) => item.time === this.recent.time)
+    if (row) this.recent = row
+    else this.leaveRecord()
+  }
+
+  private openRecord(row: Recent): void {
     this.resetChat()
+    this.recent = row
+    this.turns = (row.turns ?? []).slice()
+    this.expanded = false
+    this.editing = false
+    this.feed = new Scroller()
+  }
+
+  private leaveRecord(): void {
+    this.resetChat()
+    this.recent = new Recent()
+    this.editing = false
+    this.expanded = false
   }
 
   private resetChat(): void {
@@ -856,7 +911,6 @@ struct Ball {
     }
     const epoch = ++this.chatEpoch
     const scan = this.recent
-    this.chatTime = scan.time
     const question = this.question.trim()
     this.waiting = question
     this.question = ''
@@ -873,7 +927,7 @@ struct Ball {
       if (epoch !== this.chatEpoch || scan.time !== this.recent.time) return
       if (JSON.stringify(this.recent.plan) !== snapshot) throw new Error('unclear')
       const result = applyReply(reply,question,plan)
-      if (result.update) writeRecent(this.context(),scan.text,plan)
+      if (result.update) updateRecord(this.context(),scan.time,plan)
       let answer = result.answer
       if (result.calendar || result.copy) {
         if (this.tab !== 0 || !AppStorage.get<boolean>('lingForeground') || this.original || this.popup) {
@@ -895,6 +949,7 @@ struct Ball {
       }
       if (epoch !== this.chatEpoch || scan.time !== this.recent.time) return
       this.turns = this.turns.concat([new Turn(question,answer)])
+      updateRecord(this.context(),scan.time,undefined,this.turns)
     } catch (e) {
       if (epoch !== this.chatEpoch) return
       this.question = question
@@ -922,7 +977,10 @@ struct Ball {
         Text(this.folded ? '展开' : '收起').fontSize(14).fontColor(ink).onClick(() => { this.folded = !this.folded })
         Text('清空对话').fontSize(14).fontColor('#606269').onClick(() => {
           this.getUIContext().showAlertDialog({title:'清空本次对话？',message:'最近识别和智能事项将保留。',
-            primaryButton:{value:'取消',action:() => {}},secondaryButton:{value:'清空',action:() => this.resetChat()}})
+            primaryButton:{value:'取消',action:() => {}},secondaryButton:{value:'清空',action:() => {
+              this.resetChat()
+              updateRecord(this.context(),this.recent.time,undefined,[])
+            }}})
         })
       }.width('100%')
       if (!this.folded) {
@@ -954,9 +1012,82 @@ struct Ball {
   }
 
   @Builder
-  dashboard() {
+  historyPage() {
     Column({space:16}) {
       this.heading('灵识')
+      Row({space:10}) {
+        this.shortcut($r('app.media.ui_photo'),'图片识别',0)
+        this.shortcut($r('app.media.ui_lens'),this.active ? '管理闪控球' : '开启闪控球',1)
+      }.width('100%')
+      Row() {
+        Text('识别记录').fontWeight(FontWeight.Bold).fontSize(19).fontColor(ink)
+        Blank()
+        Text('最近 ' + this.records.length + ' / 6').fontSize(13).fontColor('#606269')
+      }.width('100%')
+      Scroll() {
+        Column({space:14}) {
+          if (this.failure) { Text('本次更改未能保存到设备').fontSize(13).fontColor(ink) }
+          if (this.records.length) {
+            ForEach(this.records,(row: Recent) => {
+              Column({space:12}) {
+                Column({space:9}) {
+                  Row({space:10}) {
+                    Text(recordTitle(row)).fontWeight(FontWeight.Bold).fontSize(19).fontColor(ink)
+                      .maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)
+                    Image($r('app.media.ui_right')).width(16).height(16).opacity(0.55)
+                  }.width('100%')
+                  Text(row.plan?.summary || row.text).fontSize(14).lineHeight(21).fontColor('#53555D')
+                    .maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}).width('100%')
+                }.width('100%')
+                Divider().color('#16000000')
+                Row({space:8}) {
+                  Text(this.stamp(row.time)).fontSize(12).fontColor('#606269')
+                  if (row.turns?.length) {
+                    Text('继续问答').fontSize(12).fontColor(ink).backgroundColor(pale).padding(5).borderRadius(9)
+                  }
+                  Blank()
+                  Button('删除').fontSize(13).fontColor('#51535A').height(32).backgroundColor('#EFF0F3')
+                    .onClick(() => this.removeRecord(row.time))
+                }.width('100%')
+              }.padding({top:18,bottom:12,left:18,right:18}).width('100%').borderRadius(22)
+                .backgroundColor('#DDFFFFFF').border({width:1,color:Color.White})
+                .onClick(() => this.openRecord(row))
+            },(row: Recent) => String(row.time) + recordTitle(row) + (row.plan?.summary ?? '') + (row.turns?.length ?? 0))
+          } else {
+            Column({space:12}) {
+              Image($r('app.media.ui_sheets')).width(176).height(134)
+              Text('从第一次识屏开始').fontSize(21).fontWeight(FontWeight.Bold).fontColor(ink)
+              Text('框选屏幕或导入图片后，最近 6 次识别的\n文字和智能事项会显示在这里。')
+                .fontSize(14).lineHeight(22).textAlign(TextAlign.Center).fontColor('#606269')
+              Button('体验识别示例').fontSize(15).height(44).padding({left:23,right:23}).backgroundColor(ink)
+                .margin({top:8}).onClick(() => this.pictures())
+            }.width('100%').padding({top:30,bottom:32}).backgroundColor('#9FFFFFFF')
+              .borderRadius(26).border({width:1,color:Color.White})
+          }
+          if (this.preview && !this.result) {
+            Text(this.message).fontColor(ink)
+            if (!this.reading) {
+              Button('重试系统识别').backgroundColor(ink).onClick(() => { this.retry(false) })
+              Button('用本机电脑识别').fontColor(ink).backgroundColor(Color.White).onClick(() => { this.retry(true) })
+              Image(this.preview).width('100%').height(280).objectFit(ImageFit.Contain)
+              Button('清除截图').backgroundColor(ink).onClick(() => this.clearPreview())
+            }
+          }
+          TodoList()
+        }.width('100%').padding({top:4,bottom:14})
+      }.layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+    }.padding({top:30,left:20,right:20}).width('100%').height('100%')
+  }
+
+  @Builder
+  dashboard() {
+    Column({space:16}) {
+      Row({space:10}) {
+        Button('‹ 返回').height(36).fontSize(14).fontColor(ink).backgroundColor(Color.White)
+          .onClick(() => this.leaveRecord())
+        Text(recordTitle(this.recent)).fontSize(20).fontColor(ink).fontWeight(FontWeight.Bold)
+          .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)
+      }.width('100%')
       Row({space:11}) {
         Image($r('app.media.ui_spark')).width(22).height(22)
         TextInput({text:this.question,placeholder:!this.recent.text ? '识别后可针对原文提问' : this.turns.length ? '继续追问…' : '提问或修改事项…'})
@@ -987,11 +1118,6 @@ struct Ball {
           }.width('100%')
           Text('发送将把原文、卡片、摘要、最近 6 轮对话和问题提交给百炼，可能计费。').fontSize(12).lineHeight(17).fontColor('#55575E')
         }.width('100%')
-      } else {
-      Row({space:10}) {
-        this.shortcut($r('app.media.ui_photo'),'图片识别',0)
-        this.shortcut($r('app.media.ui_lens'),this.active ? '管理闪控球' : '开启闪控球',1)
-      }.width('100%')
       }
       Scroll(this.feed) {
         Column({space:14}) {
@@ -999,9 +1125,9 @@ struct Ball {
           if (this.failure) { Text('本次记录未能同步到本机存储').fontColor(ink).fontSize(13) }
           if (this.recent.text) {
             Row() {
-              Text('最近识别').fontSize(18).fontWeight(FontWeight.Bold).fontColor(ink)
+              Text('识别原文').fontSize(18).fontWeight(FontWeight.Bold).fontColor(ink)
               Blank()
-              Text(this.stamp()).fontSize(12).fontColor('#606269')
+              Text(this.stamp(this.recent.time)).fontSize(12).fontColor('#606269')
             }.width('100%')
             Column({space:12}) {
               Text(this.recent.text).lineHeight(24).fontSize(16).fontColor(ink).maxLines(this.expanded ? 10000 : 4)
@@ -1009,11 +1135,11 @@ struct Ball {
               Divider().color('#19000000')
               Row({space:14}) {
                 Text(this.expanded ? '收起原文' : '查看原文').fontSize(14).fontColor(ink).onClick(() => { this.expanded = !this.expanded })
-                if (this.preview && this.result && this.recent.text === this.result) {
+                if (this.preview && this.previewId === this.recent.time && this.result && this.recent.text === this.result) {
                   Text(this.editing ? '结束点选' : '原图点选').fontSize(14).fontColor(ink).onClick(() => { this.editing = !this.editing })
                 }
                 Blank()
-                Text('清除').fontSize(14).fontColor('#606269').onClick(() => this.clearLast())
+                Text('删除记录').fontSize(14).fontColor('#606269').onClick(() => this.removeRecord(this.recent.time))
               }.width('100%')
             }.width('100%').padding(18).backgroundColor('#BFFFFFFF').backdropBlur(16)
               .borderRadius(21).border({width:1,color:Color.White})
@@ -1021,29 +1147,9 @@ struct Ball {
               this.selectionPanel()
             } else {
               this.section('智能事项')
-              QuickActions({source:this.recent.text,remember:true,captureAnalysis:this.captureAnalysis})
-            }
-          } else {
-            Column({space:12}) {
-              Image($r('app.media.ui_sheets')).width(176).height(134)
-              Text('从第一次识屏开始').fontSize(21).fontWeight(FontWeight.Bold).fontColor(ink)
-              Text('框选屏幕或导入图片后，最近一次识别的\n文字和智能事项会显示在这里。')
-                .fontSize(14).lineHeight(22).textAlign(TextAlign.Center).fontColor('#606269')
-              Button('体验识别示例').fontSize(15).height(44).padding({left:23,right:23}).backgroundColor(ink)
-                .margin({top:8}).onClick(() => this.pictures())
-            }.width('100%').padding({top:30,bottom:32}).backgroundColor('#9FFFFFFF')
-              .borderRadius(26).border({width:1,color:Color.White})
-          }
-          if (this.preview && !this.result) {
-            Text(this.message).fontColor(ink)
-            if (!this.reading) {
-              Button('重试系统识别').backgroundColor(ink).onClick(() => { this.retry(false) })
-              Button('用本机电脑识别').fontColor(ink).backgroundColor(Color.White).onClick(() => { this.retry(true) })
-              Image(this.preview).width('100%').height(280).objectFit(ImageFit.Contain)
-              Button('清除截图').backgroundColor(ink).onClick(() => this.clearPreview())
+              QuickActions({source:this.recent.text,recordTime:this.recent.time,remember:true,captureAnalysis:this.recent.time === this.previewId ? this.captureAnalysis : undefined})
             }
           }
-          TodoList()
         }.width('100%').padding({top:6,bottom:14})
       }.layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
     }.padding({top:30,left:20,right:20}).width('100%').height('100%')
@@ -1064,13 +1170,16 @@ struct Ball {
       })
   }
 
-  private clearLast(): void {
-    this.getUIContext().showAlertDialog({title:'清除最近识别？',message:'将移除本次文字、对话、分析结果和内存中的截图。',
-      primaryButton:{value:'取消',action:() => {}},secondaryButton:{value:'清除',action:() => {
-        this.clearPreview()
-        this.expanded = false
-        this.editing = false
-        writeRecent(this.context(),'')
+  private removeRecord(id:number): void {
+    this.getUIContext().showAlertDialog({title:id ? '删除这条识别记录？' : '清空全部识别记录？',
+      message:'原文、智能事项和关联问答将一并删除。已保存的系统日程不受影响。',
+      primaryButton:{value:'取消',action:() => {}},secondaryButton:{value:'删除',action:() => {
+        if (!id || id === this.recent.time) this.leaveRecord()
+        if (!id || id === this.previewId) {
+          this.clearPreview()
+          this.previewId = 0
+        }
+        deleteRecord(this.context(),id)
       }}})
   }
   @Builder
@@ -1081,9 +1190,8 @@ struct Ball {
         Column({space:10}) {
           Stack() {
             Image($r('app.media.ui_orb')).width(140).height(140)
-            Row().width(62).height(62).borderRadius(31).backgroundColor(this.active ? '#202126' : '#CCFFFFFF')
-              .shadow({radius:10,color:'#33000000',offsetY:4})
-            Image(this.active ? $r('app.media.ui_lens_active') : $r('app.media.ui_lens')).width(31).height(31)
+            Image($r('app.media.icon')).width(62).height(62).borderRadius(15)
+              .shadow({radius:this.active ? 14 : 7,color:'#45000000',offsetY:4})
           }
           Text(this.pending ? '处理中…' : this.active ? '闪控球已开启' : '闪控球未开启')
             .fontSize(19).fontColor(ink).fontWeight(FontWeight.Bold)
@@ -1172,7 +1280,8 @@ struct Ball {
         Stack({alignContent:Alignment.Start}) {
           Row() {
             Blank()
-            Image($r('app.media.ui_orb')).width(168).height(168).opacity(0.8).translate({x:38,y:22})
+            Image($r('app.media.icon')).width(88).height(88).borderRadius(21).margin({right:24})
+              .shadow({radius:15,color:'#35000000',offsetY:7})
           }.width('100%')
           Column({space:7}) {
             Text('灵识').fontWeight(FontWeight.Bold).fontSize(26).fontColor(ink)
@@ -1196,9 +1305,9 @@ struct Ball {
           Divider().color('#ECEDEF')
           this.setting($r('app.media.ui_lock'),'隐私与数据',2)
           if (this.detail === 2) {
-            Text('本机仅自动保留最近一次识别文字和分析结果，截图不写入相册。问答只保留在内存中，新识别会清空对话。手动保存的摘录可在本地记录中单独移除。')
+            Text('本机保留最近 6 条识别记录，每条包含原文、智能事项和最近 6 轮问答。超过上限会移除最早的记录。截图不写入相册。手动保存的摘录可在本地记录中单独移除。')
               .fontSize(14).lineHeight(22).fontColor('#606269')
-            Button('清除最近识别').enabled(!!this.recent.text).fontSize(14).backgroundColor(ink).margin(12).onClick(() => this.clearLast())
+            Button('清空识别记录').enabled(this.records.length > 0).fontSize(14).backgroundColor(ink).margin(12).onClick(() => this.removeRecord(0))
           }
           Divider().color('#ECEDEF')
           this.setting($r('app.media.ui_file'),'图片识别与本地记录',3)

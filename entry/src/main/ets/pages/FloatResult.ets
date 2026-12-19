@@ -1,3 +1,4 @@
+import { OcrPreview } from '../OcrPreview'
 import { CaptureCommand } from '../Scan'
 import { CaptureAnalysis } from '../Service'
 import { QuickActions } from '../QuickActions'
@@ -35,7 +36,7 @@ struct FloatResult {
         Column({space:8}) {
           if (this.text) {
             QuickActions({source:this.text, captureAnalysis:this.captureAnalysis ?? undefined, inFloat:true})
-            Text(this.text).width('100%').fontSize(14).fontColor('#606269')
+            OcrPreview({content:this.text})
           }
         }.width('100%')
       }.layoutWeight(1).align(Alignment.Top)

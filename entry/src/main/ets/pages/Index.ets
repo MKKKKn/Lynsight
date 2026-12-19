@@ -36,6 +36,7 @@ struct Index {
     }
   }
 
+  private photoId: number = 0
   private opened: boolean = false
 
   toggle(i: number): void {
@@ -46,6 +47,7 @@ struct Index {
   }
 
   reset(s: Scan): void {
+    this.photoId = 0
     this.screen = s
     this.picked = []
     this.draft = ''
@@ -59,7 +61,7 @@ struct Index {
       if (s && s.regions.length) {
         this.reset(s)
         AppStorage.setOrCreate('showLastScan',true)
-        writeRecent(this.getUIContext().getHostContext()!,s.regions.map((r: Region) => r.value).join('\n'))
+        this.photoId = writeRecent(this.getUIContext().getHostContext()!,s.regions.map((r: Region) => r.value).join('\n'))
       }
       else if (s) this.notice = '未找到文字，请换一张清晰截图'
     } catch {
@@ -152,9 +154,9 @@ struct Index {
           Text('已选 ' + this.picked.length + ' 处 · 可编辑').fontWeight(FontWeight.Bold).fontColor(ink)
           TextArea({ text: this.draft }).backgroundColor(Color.White).onChange((v: string) => { this.draft = v })
           if (this.draft.trim().length > 0) {
-            Button('在首页查看所选内容').width('100%').backgroundColor(ink).onClick(() => {
+            Button('查看所选内容详情').width('100%').backgroundColor(ink).onClick(() => {
               AppStorage.setOrCreate('showLastScan',true)
-              writeRecent(this.getUIContext().getHostContext()!,this.draft.trim())
+              writeRecent(this.getUIContext().getHostContext()!,this.draft.trim(),this.photoId)
               this.getUIContext().getRouter().back()
             })
             QuickActions({ source: this.draft })

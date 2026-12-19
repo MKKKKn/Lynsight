@@ -6,11 +6,11 @@
       "material": {
         "certpath": "C:\\Users\\刘志远\\.ohos\\config\\default_HmWork_vRKz_be0AnIGJkfUIJd0aLIjKzrooVLi5h5MeqkYSjo=.cer",
         "keyAlias": "debugKey",
-        "keyPassword": "0000001A7BE974D922A5B4E85D04BAE7652C9D9160F8B3BFCD821590DAD2621796B370F46CAC422102F1",
+        "keyPassword": "0000001B6726E61C981FA819B43BB9725229FAE4FC1E20BB3838983F9A6BBCF8EE216D1EAD310158D3B19E",
         "profile": "C:\\Users\\刘志远\\.ohos\\config\\default_HmWork_vRKz_be0AnIGJkfUIJd0aLIjKzrooVLi5h5MeqkYSjo=.p7b",
         "signAlg": "SHA256withECDSA",
         "storeFile": "C:\\Users\\刘志远\\.ohos\\config\\default_HmWork_vRKz_be0AnIGJkfUIJd0aLIjKzrooVLi5h5MeqkYSjo=.p12",
-        "storePassword": "0000001A3D684F809DC911D97DE1942B04372CBE0F85878EEA34B1F7D9612BF64969BB9697C48841938A"
+        "storePassword": "0000001B3F53C3EC109FD47E1E2C0A323874216A2A49EF21DC18A085E7042B8C5F00657F41B579A76859DF"
       }
     }
   ]
